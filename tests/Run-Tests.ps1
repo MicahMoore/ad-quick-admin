@@ -191,6 +191,26 @@ Test 'a listening port reads as open and a silent one does not' {
     } finally { $listener.Stop() }
 }
 
+. ([scriptblock]::Create((Import-AppFunction 'Get-ShortOs', 'Get-NetAdapterRows') -join "`n"))
+Test 'operating system names are shortened for the results list' {
+    Equal (Get-ShortOs 'Windows 11 Enterprise') 'Windows 11'
+    Equal (Get-ShortOs 'Windows 10 Pro for Workstations') 'Windows 10'
+    Equal (Get-ShortOs 'Windows Server 2022 Standard') 'Server 2022'
+    Equal (Get-ShortOs 'Windows Server 2012 R2 Datacenter') 'Server 2012 R2'
+    Equal (Get-ShortOs 'Ubuntu 24.04') 'Ubuntu 24.04' 'anything else is left alone'
+    Equal (Get-ShortOs '') ''
+}
+Test 'this machine''s network adapters can be read' {
+    $rows = @(Get-NetAdapterRows)
+    True ($rows.Count -ge 1) 'at least one adapter that is not the loopback'
+    foreach ($r in $rows) {
+        True ([bool]$r.Name) 'every adapter has a name'
+        True ($r.Status -cmatch '^[a-z ]+$') "status is a plain lower-case word: '$($r.Status)'"
+        True ($r.Address -notmatch ':') "only IPv4 addresses are listed: '$($r.Address)'"
+    }
+    Equal ((($rows[0].PSObject.Properties | ForEach-Object { $_.Name }) | Sort-Object) -join ', ') 'Address, Device, Dns, Gateway, Mac, Name, Source, Status'
+}
+
 # ------------------------------------------------- stand-ins for the directory --
 # Small types shaped like the parts of System.DirectoryServices the app uses.
 Add-Type -TypeDefinition @'
@@ -300,6 +320,11 @@ $FakeSetup = {
     }
     function Get-SavePath { param([string]$DefaultName) $script:Fake.SaveName = $DefaultName; $script:Fake.SavePath }
     function Set-ClipboardText { param([string]$Text) $script:Fake.Clipboard = $Text }
+    function Start-AdminProcess {
+        param([string]$File, [string]$Arguments)
+        [void]$script:Fake.Started.Add("$File $Arguments")
+        if ($script:Fake.StartError) { throw $script:Fake.StartError }
+    }
 }
 
 $userDn = 'CN=Jordan Rivera,OU=Staff,DC=example,DC=com'
@@ -310,6 +335,7 @@ function Reset-Fake {
         Entries = @{}; Rules = (New-Object System.Collections.ArrayList); Searches = (New-Object System.Collections.ArrayList)
         Answer = $true; Confirms = (New-Object System.Collections.ArrayList)
         SavePath = $null; SaveName = $null; Clipboard = $null
+        Started = (New-Object System.Collections.ArrayList); StartError = $null
     }
 }
 function Add-Jordan([hashtable]$With = @{}) {
@@ -349,12 +375,44 @@ function Add-Jordan([hashtable]$With = @{}) {
     Rule '^\(objectClass=\*\)$' { New-Result $script:Fake.Jordan } 'CN=Jordan Rivera'
 }
 
+$compDn = 'CN=WS-0142,OU=Workstations,DC=example,DC=com'
+$kioskDn = 'CN=Kiosk PCs,OU=Groups,DC=example,DC=com'
+function Add-Computer([hashtable]$With = @{}) {
+    # A computer to work on: enabled, last logged on three days ago.
+    $values = @{
+        distinguishedName = $compDn; name = 'WS-0142'; cn = 'WS-0142'; sAMAccountName = 'WS-0142$'
+        dNSHostName = 'ws-0142.example.com'; operatingSystem = 'Windows 11 Enterprise'; operatingSystemVersion = '10.0 (22631)'
+        userAccountControl = 4096; description = 'Front desk'; location = 'HQ, floor 2'; managedBy = $userDn
+        pwdLastSet = [long](Get-Date).AddDays(-12).ToFileTime(); lastLogonTimestamp = [long](Get-Date).AddDays(-3).ToFileTime()
+        whenCreated = [datetime]'2024-03-05T14:00:00'
+        memberOf = @($kioskDn, 'CN=Wired 802.1X,OU=Groups,DC=example,DC=com')
+        objectGUID = ([guid]'5b2e7c10-9f44-4d0b-8a6e-0fedcba98765').ToByteArray()
+    }
+    foreach ($k in $With.Keys) { $values[$k] = $With[$k] }
+    $script:Fake.Computer = $values
+    Rule '^\(objectClass=computer\)$' { New-Result $script:Fake.Computer } 'CN=WS-0142'
+    Rule 'objectCategory=computer\).*ws-01' { New-Result @{ name = 'WS-0142'; sAMAccountName = 'WS-0142$'; operatingSystem = 'Windows 11 Enterprise'; distinguishedName = $compDn } }
+    Rule 'objectCategory=computer\).*=\*?srv' @(
+        (New-Result @{ name = 'SRV-FILE01'; operatingSystem = 'Windows Server 2022 Standard'; distinguishedName = 'CN=SRV-FILE01,OU=Servers,DC=example,DC=com' }),
+        (New-Result @{ name = 'SRV-APP02'; operatingSystem = 'Windows Server 2019 Datacenter'; distinguishedName = 'CN=SRV-APP02,OU=Servers,DC=example,DC=com' }))
+    $entry = New-Object AdqaTest.Entry
+    $entry.Path = $compDn
+    $entry.Properties['userAccountControl'].Value = $values.userAccountControl
+    $entry.Properties['allowedAttributes'].Value = @('cn', 'description', 'distinguishedName', 'dNSHostName', 'lastLogonTimestamp', 'location', 'managedBy', 'memberOf', 'name', 'objectGUID', 'operatingSystem', 'operatingSystemVersion', 'pwdLastSet', 'sAMAccountName', 'serialNumber', 'userAccountControl', 'whenCreated')
+    $entry.Properties['allowedAttributesEffective'].Value = @('description', 'location', 'managedBy', 'serialNumber', 'userAccountControl')
+    $script:Fake.Entries[$compDn] = $entry
+    Rule 'lDAPDisplayName=location\)' (New-Result @{ attributeSyntax = '2.5.5.12'; isSingleValued = $true }) 'CN=Schema'
+    # reading one attribute of the computer as stored
+    Rule '^\(objectClass=\*\)$' { New-Result $script:Fake.Computer } 'CN=WS-0142'
+}
+
 function Click($Button) {
     $Button.RaiseEvent((New-Object System.Windows.RoutedEventArgs ([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
 }
 function Tick($Box, [bool]$On) { $Box.IsChecked = $On; Click $Box }
 function Rows($Grid) { @($Grid.ItemsSource) }
 function Attr([string]$Name) { $script:AttrList | Where-Object { $_.Name -eq $Name } | Select-Object -First 1 }
+function CompAttr([string]$Name) { $script:CompAttrList | Where-Object { $_.Name -eq $Name } | Select-Object -First 1 }
 function StatusColour { ('' + $ui.TxtStatus.Foreground).ToUpperInvariant() }
 $Red = '#FFFF6B68'; $Green = '#FF8FD68F'
 
@@ -364,6 +422,7 @@ function AppTest([string]$Name, [scriptblock]$Body) {
     Test $Name -NeedsWindows {
         Reset-Fake
         Add-Jordan
+        Add-Computer
         . $app -NoShow -TestSetup $FakeSetup
         True ($null -ne $Window) 'the window was built'
         . $script:AppBody
@@ -384,7 +443,7 @@ AppTest 'the layout loads, every control exists, and it starts on User Lookup' {
     Equal $ui.TxtStatus.Text 'Ready. Connected to dc02.example.com.'
 }
 AppTest 'the panes are separated by dividers that can be dragged' {
-    foreach ($name in 'SplitSide', 'SplitUsers', 'SplitGroups') {
+    foreach ($name in 'SplitSide', 'SplitUsers', 'SplitComputers', 'SplitGroups') {
         True ($ui[$name] -is [System.Windows.Controls.GridSplitter]) "$name is a draggable divider"
         Equal ('' + $ui[$name].ResizeDirection) 'Columns'
         Equal ('' + $ui[$name].ResizeBehavior) 'PreviousAndNext'
@@ -405,8 +464,15 @@ AppTest 'the sidebar switches pages' {
     $ui.NavPwGen.IsChecked = $true
     Equal ('' + $ui.PanelPwGen.Visibility) 'Visible'
     True ($ui.TxtGenOut.Text.Length -eq 16) 'the password page starts with a generated password'
+    $ui.NavComputers.IsChecked = $true
+    Equal ('' + $ui.PanelComputers.Visibility) 'Visible'
+    Equal ('' + $ui.PanelPwGen.Visibility) 'Collapsed'
+    $ui.NavNet.IsChecked = $true
+    Equal ('' + $ui.PanelNet.Visibility) 'Visible'
+    Equal ('' + $ui.PanelComputers.Visibility) 'Collapsed'
     $ui.NavUsers.IsChecked = $true
     Equal ('' + $ui.PanelUsers.Visibility) 'Visible'
+    Equal ('' + $ui.PanelNet.Visibility) 'Collapsed'
 }
 
 Write-Host 'User lookup'
@@ -806,6 +872,17 @@ AppTest 'people gather in a pending list across searches and are added together'
     Equal $ui.TxtPendingCount.Text 'Pending to add (0)'
     True (-not $ui.BtnAddMembers.IsEnabled) 'the button is off again'
 }
+AppTest 'computers can be found and added to a group as well as people' {
+    Add-Groups
+    $ui.TxtGroupSearch.Text = 'west'; Click $ui.BtnGroupSearch
+    $ui.TxtAddSearch.Text = 'ws-01'; Click $ui.BtnAddSearch
+    True ((LastSearch).Filter -like '*(|(&(objectCategory=person)(objectClass=user))(objectCategory=computer))*') "the search covers people and computers: $((LastSearch).Filter)"
+    Equal ((@($ui.LbAddResults.ItemsSource) | ForEach-Object { "$($_.Name) $($_.Sam)" }) -join ', ') 'WS-0142 WS-0142$'
+    $ui.LbAddResults.SelectedIndex = 0
+    Click $ui.BtnAddToPending
+    Click $ui.BtnAddMembers
+    Equal (@($script:Fake.Entries[$script:West.distinguishedName].Properties['member']) -join ' | ') $compDn
+}
 
 AppTest 'members can be removed from a group, but only direct ones' {
     Add-Groups
@@ -836,6 +913,210 @@ AppTest 'members can be removed from a group, but only direct ones' {
 
     Remove-GroupMember -GroupDn $groupDn -MemberDn 'CN=Ops/Night Shift,OU=Staff,DC=example,DC=com'
     True ($script:Fake.Entries[$groupDn].Calls[2] -eq 'Remove:LDAP://CN=Ops\/Night Shift,OU=Staff,DC=example,DC=com') "a slash in a name is escaped: $($script:Fake.Entries[$groupDn].Calls[2])"
+}
+
+Write-Host 'Computer lookup'
+AppTest 'a search lists computers and opens the only match' {
+    $ui.NavComputers.IsChecked = $true
+    $ui.TxtCompSearch.Text = 'ws-01(42$'
+    Click $ui.BtnCompSearch
+    True ($script:Fake.Searches[0].Filter -like '*(objectCategory=computer)*(cn=*ws-01\2842*)*') "escaped, and a trailing $ is dropped: $($script:Fake.Searches[0].Filter)"
+    Equal $ui.TxtCompResultCount.Text 'Results (1)'
+    Equal ((@($ui.LbCompResults.ItemsSource) | ForEach-Object { "$($_.Name) [$($_.Os)]" }) -join ', ') 'WS-0142 [Windows 11]'
+    Equal ('' + $ui.CompDetail.Visibility) 'Visible'
+    Equal $ui.TxtCompName.Text 'WS-0142'
+    Equal $ui.TxtCompDns.Text 'ws-0142.example.com   |   WS-0142$'
+    Equal $ui.ChipCompEnabledText.Text 'Enabled'
+    Equal $ui.ChipCompSeenText.Text 'Active in the last two weeks'
+    Equal $ui.ChipCompOsText.Text 'Windows 11 Enterprise  10.0 (22631)'
+    True ($ui.TxtCompMeta.Text -like 'Last logon: *Machine password set: *Created: Mar 5, 2024') $ui.TxtCompMeta.Text
+    Equal $ui.TxtCompDesc.Text 'Description: Front desk     Location: HQ, floor 2     Managed by: Jordan Rivera'
+    Equal $ui.TxtCompDn.Text "DN: $compDn"
+    Equal ((@($ui.LbCompGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Kiosk PCs, Wired 802.1X'
+    Equal $ui.TxtCompGroupCount.Text '2 group(s).  Ctrl/Shift-click to select several.'
+    Equal $ui.TxtStatus.Text '1 computer(s) found.'
+    True ((LastSearch).Scope -eq 'Base' -or ($script:Fake.Searches | Where-Object { $_.Base -eq $compDn -and $_.Scope -eq 'Base' })) 'the computer is read by its own path'
+}
+AppTest 'several matches are listed and none is opened until one is picked' {
+    $ui.TxtCompSearch.Text = 'srv'
+    Click $ui.BtnCompSearch
+    Equal ((@($ui.LbCompResults.ItemsSource) | ForEach-Object { "$($_.Name) [$($_.Os)]" }) -join ', ') 'SRV-APP02 [Server 2019], SRV-FILE01 [Server 2022]'
+    Equal ('' + $ui.CompDetail.Visibility) 'Hidden'
+    $ui.TxtCompSearch.Text = 'nothing-like-this'
+    Click $ui.BtnCompSearch
+    Equal $ui.TxtCompResultCount.Text 'Results (0)'
+    Equal $ui.TxtStatus.Text '0 computer(s) found.'
+}
+AppTest 'a computer that has gone quiet, or never logged on, is flagged' {
+    $script:Fake.Computer.lastLogonTimestamp = [long](Get-Date).AddDays(-40.5).ToFileTime()
+    Load-Computer $compDn
+    Equal $ui.ChipCompSeenText.Text 'Last logon about 40 days ago'
+    $script:Fake.Computer.lastLogonTimestamp = [long](Get-Date).AddDays(-200.5).ToFileTime()
+    Load-Computer $compDn
+    Equal $ui.ChipCompSeenText.Text 'No logon for 200 days'
+    $script:Fake.Computer.Remove('lastLogonTimestamp')
+    $script:Fake.Computer.Remove('operatingSystem'); $script:Fake.Computer.Remove('operatingSystemVersion')
+    $script:Fake.Computer.Remove('description'); $script:Fake.Computer.Remove('location'); $script:Fake.Computer.Remove('managedBy')
+    Load-Computer $compDn
+    Equal $ui.ChipCompSeenText.Text 'Never logged on'
+    Equal $ui.ChipCompOsText.Text 'Operating system not recorded'
+    Equal ('' + $ui.TxtCompDesc.Visibility) 'Collapsed' 'no empty line where the description would be'
+    True ($ui.TxtCompMeta.Text -like 'Last logon: never*') $ui.TxtCompMeta.Text
+}
+AppTest 'Disable asks first; Enable does not' {
+    Load-Computer $compDn
+    $entry = $script:Fake.Entries[$compDn]
+    Equal $ui.BtnCompToggleEnabled.Content 'Disable'
+    $script:Fake.Answer = $false
+    Click $ui.BtnCompToggleEnabled
+    Equal $entry.Commits 0 'answering No changes nothing'
+    True ($script:Fake.Confirms[0] -like "Disable computer account 'WS-0142'?*") $script:Fake.Confirms[0]
+    $script:Fake.Answer = $true
+    $script:Fake.Computer.userAccountControl = 4098              # what the directory reports afterwards
+    Click $ui.BtnCompToggleEnabled
+    Equal $entry.Properties['userAccountControl'].Value 4098 'the disabled bit is set'
+    Equal $ui.ChipCompEnabledText.Text 'Disabled'
+    Equal $ui.BtnCompToggleEnabled.Content 'Enable'
+    Equal $ui.TxtStatus.Text 'WS-0142 disabled.'
+    $before = $script:Fake.Confirms.Count
+    $entry.Properties['userAccountControl'].Value = 4098
+    Click $ui.BtnCompToggleEnabled
+    Equal $entry.Properties['userAccountControl'].Value 4096 'and cleared again'
+    Equal $script:Fake.Confirms.Count $before 'enabling is not confirmed'
+    Equal $script:Fake.Entries[$userDn].Commits 0 'the user that happens to be loaded elsewhere is untouched'
+}
+AppTest 'the Attributes tab lists the computer''s attributes and edits them' {
+    Load-User 'jrivera'                                  # a user is open on the other page throughout
+    Load-Computer $compDn
+    $shown = Rows $ui.DgCompAttrs | ForEach-Object { $_.Name }
+    True ($shown -contains 'operatingSystem' -and $shown -contains 'dNSHostName') 'set attributes are listed, spelled as the schema spells them'
+    True ($shown -notcontains 'serialNumber') 'unset ones are hidden to begin with'
+    Tick $ui.ChkCompAttrAll $true
+    Equal (Rows $ui.DgCompAttrs | Where-Object { $_.Name -eq 'serialNumber' }).Value '<not set>'
+    Equal (CompAttr 'operatingSystem').Access 'read-only'
+    Equal (CompAttr 'location').Access ''
+    $ui.TxtCompAttrFilter.Text = 'front'
+    Equal ((Rows $ui.DgCompAttrs | ForEach-Object { $_.Name }) -join ', ') 'description' 'the filter looks in values too'
+    True (@(Rows $ui.DgAttrs | Where-Object { $_.Name -eq 'title' }).Count -eq 1) 'the user page keeps its own table'
+
+    Show-AttrEditor (CompAttr 'operatingSystem') 'Computer'
+    True ($ui.TxtStatus.Text -like 'operatingSystem is read-only*') $ui.TxtStatus.Text
+    Show-AttrEditor (CompAttr 'location') 'Computer'
+    Equal ('' + $ui.AttrEditor.Visibility) 'Visible'
+    Equal $ui.TxtAttrEditName.Text 'location   on WS-0142'
+    Equal $ui.TxtAttrEditValue.Text 'HQ, floor 2'
+    True ((LastSearch).Scope -eq 'Base' -and (LastSearch).Base -eq $compDn) 'the stored value is read from the computer itself'
+    $ui.TxtAttrEditValue.Text = 'HQ, floor 3'
+    $script:Fake.Computer.location = 'HQ, floor 3'        # what the directory will report afterwards
+    Click $ui.BtnAttrSave
+    True ($script:Fake.Confirms[0] -like 'Change location on WS-0142?*From:  HQ, floor 2*To:      HQ, floor 3') $script:Fake.Confirms[0]
+    Equal $script:Fake.Entries[$compDn].Properties['location'].Value 'HQ, floor 3'
+    Equal $script:Fake.Entries[$compDn].Commits 1
+    Equal $script:Fake.Entries[$userDn].Commits 0 'nothing is written to the user open on the other page'
+    Equal ('' + $ui.AttrEditor.Visibility) 'Collapsed'
+    Equal (CompAttr 'location').Value 'HQ, floor 3' 'the table shows the new value'
+    Equal $ui.TxtStatus.Text 'Changed location on WS-0142.'
+
+    # and the user page still edits the user
+    Show-AttrEditor (Attr 'title')
+    Equal $ui.TxtAttrEditName.Text 'title   on jrivera'
+    $ui.TxtAttrEditValue.Text = 'Lead'
+    Click $ui.BtnAttrSave
+    Equal $script:Fake.Entries[$userDn].Properties['title'].Value 'Lead'
+    Equal $script:Fake.Entries[$compDn].Commits 1
+}
+AppTest 'the Groups tab takes the computer out of the groups selected there' {
+    Load-Computer $compDn
+    True (-not $ui.BtnCompLeaveGroups.IsEnabled) 'nothing to remove until a group is selected'
+    $ui.LbCompGroups.SelectedIndex = 0
+    True $ui.BtnCompLeaveGroups.IsEnabled 'selecting a group offers Remove'
+    $script:Fake.Answer = $false
+    Click $ui.BtnCompLeaveGroups
+    True (-not $script:Fake.Entries.ContainsKey($kioskDn)) 'answering No removes nothing'
+    True ($script:Fake.Confirms[0] -like 'Remove WS-0142 from 1 group(s)?*Kiosk PCs') $script:Fake.Confirms[0]
+    $script:Fake.Answer = $true
+    $script:Fake.Computer.memberOf = @('CN=Wired 802.1X,OU=Groups,DC=example,DC=com')
+    Click $ui.BtnCompLeaveGroups
+    Equal ($script:Fake.Entries[$kioskDn].Calls -join ' | ') "Remove:LDAP://$compDn"
+    Equal ((@($ui.LbCompGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Wired 802.1X' 'the list is re-read'
+    Equal $ui.TxtStatus.Text 'WS-0142 removed from 1 group(s).'
+
+    # a refusal from the directory is reported
+    $ui.LbCompGroups.SelectedIndex = 0
+    $wired = New-Object AdqaTest.Entry; $wired.FailInvoke = $true
+    $script:Fake.Entries['CN=Wired 802.1X,OU=Groups,DC=example,DC=com'] = $wired
+    Click $ui.BtnCompLeaveGroups
+    Equal (StatusColour) $Red
+    True ($ui.TxtStatus.Text -like 'WS-0142 removed from 0 group(s); 1 failed - Wired 802.1X:*Access is denied*') $ui.TxtStatus.Text
+}
+AppTest 'the Groups tab finds groups and adds the computer to the ones selected' {
+    Add-Groups
+    Load-Computer $compDn
+    True (-not $ui.BtnCompJoinGroups.IsEnabled) 'nothing to add to until a group is found and selected'
+    $ui.TxtCompGroupSearch.Text = 'management'
+    Click $ui.BtnCompGroupSearch
+    Equal ((@($ui.LbCompGroupResults.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Facilities Management'
+    True (-not $ui.BtnCompJoinGroups.IsEnabled) 'found is not yet selected'
+    $ui.LbCompGroupResults.SelectedIndex = 0
+    True $ui.BtnCompJoinGroups.IsEnabled 'selecting one offers Add'
+    $mgmt = $script:Mgmt.distinguishedName
+    $script:Fake.Answer = $false
+    Click $ui.BtnCompJoinGroups
+    True (-not $script:Fake.Entries.ContainsKey($mgmt)) 'answering No adds nothing'
+    True ($script:Fake.Confirms[0] -like 'Add WS-0142 to 1 group(s)?*Facilities Management') $script:Fake.Confirms[0]
+    $script:Fake.Answer = $true
+    $script:Fake.Computer.memberOf = @($kioskDn, $mgmt)        # what the directory reports afterwards
+    Click $ui.BtnCompJoinGroups
+    Equal (@($script:Fake.Entries[$mgmt].Properties['member']) -join ' | ') $compDn
+    Equal $script:Fake.Entries[$mgmt].Commits 1
+    Equal ((@($ui.LbCompGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Facilities Management, Kiosk PCs' 'the list is re-read'
+    Equal $ui.TxtStatus.Text 'WS-0142 added to 1 group(s).'
+
+    # a refusal (most often: already a member) is reported
+    $script:Fake.Entries[$mgmt].FailCommit = $true
+    $ui.LbCompGroupResults.SelectedIndex = 0
+    Click $ui.BtnCompJoinGroups
+    Equal (StatusColour) $Red
+    True ($ui.TxtStatus.Text -like 'WS-0142 added to 0 group(s); 1 failed (it may already be a member) - Facilities Management:*') $ui.TxtStatus.Text
+}
+AppTest 'Test Ports carries the computer over to the Port Test page' {
+    Load-Computer $compDn
+    Click $ui.BtnCompPorts
+    Equal ('' + $ui.PanelPorts.Visibility) 'Visible'
+    Equal ('' + $ui.PanelComputers.Visibility) 'Collapsed'
+    True ([bool]$ui.NavPorts.IsChecked) 'the sidebar shows the page that is open'
+    Equal $ui.TxtPortHosts.Text 'ws-0142.example.com'
+    Equal $ui.TxtPortPorts.Text '135, 445, 3389, 5985'
+    Equal $ui.TxtStatus.Text 'Port Test is filled in for ws-0142.example.com. Press Test.'
+}
+
+Write-Host 'Network adapters'
+AppTest 'the page lists this machine''s adapters' {
+    $ui.NavNet.IsChecked = $true
+    Equal ('' + $ui.PanelNet.Visibility) 'Visible'
+    $rows = Rows $ui.DgNet
+    True ($rows.Count -ge 1) 'the machine running the tests has an adapter'
+    True ([bool]$rows[0].Name) 'with a name'
+    True ($ui.TxtStatus.Text -like "$($rows.Count) adapter(s) on this computer.*") $ui.TxtStatus.Text
+    True ($ui.TxtNetNote.Text -like '*administrator*') $ui.TxtNetNote.Text
+    Equal $script:Fake.Started.Count 0 'looking at the page starts nothing'
+}
+AppTest 'the button opens Network Connections with administrator rights' {
+    $ui.NavNet.IsChecked = $true
+    Click $ui.BtnNetOpen
+    Equal $script:Fake.Started.Count 1
+    True ($script:Fake.Started[0] -like '*\System32\control.exe ncpa.cpl') $script:Fake.Started[0]
+    Equal $ui.TxtStatus.Text 'Network Connections opened with administrator rights.'
+
+    # the administrator prompt was answered No
+    $script:Fake.StartError = New-Object System.ComponentModel.Win32Exception 1223
+    Click $ui.BtnNetOpen
+    Equal $ui.TxtStatus.Text 'Not opened: the administrator prompt was cancelled.'
+    # anything else is reported as the failure it is
+    $script:Fake.StartError = New-Object System.ComponentModel.Win32Exception 5
+    Click $ui.BtnNetOpen
+    Equal (StatusColour) $Red
+    True ($ui.TxtStatus.Text -like 'Could not open Network Connections:*') $ui.TxtStatus.Text
 }
 
 Write-Host 'Port test'
@@ -918,10 +1199,11 @@ if ($Screenshots) {
             Reset-Fake
             # a name with a comma in it and a long path: the hard case for the DN line
             Add-Jordan @{
-                distinguishedName = 'CN=Rivera\, Jordan,OU=Field Staff,OU=Users,OU=Boston Office,OU=Regions,DC=corp,DC=example,DC=com'
+                distinguishedName = 'CN=Rivera\, Jordan,OU=Field Staff,OU=Users,OU=Head Office,OU=Regions,DC=corp,DC=example,DC=com'
                 displayName = 'Rivera, Jordan'
             }
             Add-Groups
+            Add-Computer
             . $app -NoShow -TestSetup $FakeSetup
             $ui.TxtWhoAmI.Text = 'Signed in as EXAMPLE\your.name'
             if ($script:ShotWidth) { $Window.Width = $script:ShotWidth }
@@ -954,6 +1236,32 @@ if ($Screenshots) {
         $ui.NavGroups.IsChecked = $true
         $ui.TxtGroupSearch.Text = 'management'; Click $ui.BtnGroupSearch; Click $ui.BtnAddToCombine
         $ui.TxtGroupSearch.Text = 'west'; Click $ui.BtnGroupSearch; Click $ui.BtnAddToCombine
+    }
+    Shot 'computers' {
+        $ui.NavComputers.IsChecked = $true
+        $ui.TxtCompSearch.Text = 'ws-01'; Click $ui.BtnCompSearch
+    }
+    Shot 'computers-groups' {
+        $ui.NavComputers.IsChecked = $true
+        $ui.TxtCompSearch.Text = 'ws-01'; Click $ui.BtnCompSearch
+        $ui.TabsComp.SelectedIndex = 1
+        $ui.TxtCompGroupSearch.Text = 'management'; Click $ui.BtnCompGroupSearch
+        $ui.LbCompGroupResults.SelectedIndex = 0
+    }
+    Shot 'computers-narrow' {
+        $ui.NavComputers.IsChecked = $true
+        $ui.TxtCompSearch.Text = 'ws-01'; Click $ui.BtnCompSearch
+    } -Width 900
+    Shot 'network-adapters' {
+        $ui.NavNet.IsChecked = $true
+        # stand-in rows, so the picture does not show the test machine's own addresses
+        $row = { param($n, $s, $a, $g, $d, $src, $m, $dev) [pscustomobject]@{ Name = $n; Status = $s; Address = $a; Gateway = $g; Dns = $d; Source = $src; Mac = $m; Device = $dev } }
+        $ui.DgNet.ItemsSource = @(
+            (& $row 'Ethernet' 'up' '10.20.4.57/24' '10.20.4.1' '10.20.0.11, 10.20.0.12' 'DHCP' '00-1B-44-11-3A-B7' 'Intel(R) Ethernet Connection I219-LM'),
+            (& $row 'Wi-Fi' 'not connected' '' '' '' 'DHCP' '00-1B-44-11-3A-B8' 'Intel(R) Wi-Fi 6 AX201 160MHz'),
+            (& $row 'Ethernet 2' 'not connected' '192.168.50.10/24' '' '' 'manual' '00-E0-4C-68-02-9D' 'Realtek USB GbE Family Controller')
+        )
+        Set-Status '3 adapter(s) on this computer. Disabled ones are only listed in Network Connections.'
     }
     Shot 'port-test' {
         $ui.NavPorts.IsChecked = $true

@@ -49,3 +49,16 @@ jobs:
           name: screenshots
           path: screenshots
           if-no-files-found: ignore
+
+      # For looking at the pictures from somewhere the run's files cannot be
+      # downloaded: a commit whose message contains [pictures-in-log] also prints
+      # them into this log, as base64 text between BEGIN and END lines.
+      - name: Pictures in the log
+        if: matrix.shell == 'pwsh' && contains(github.event.head_commit.message, '[pictures-in-log]')
+        run: |
+          Get-ChildItem screenshots -Filter *.png | ForEach-Object {
+            $text = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
+            "PICTURE-BEGIN $($_.Name)"
+            for ($i = 0; $i -lt $text.Length; $i += 2000) { "PICTURE-DATA " + $text.Substring($i, [Math]::Min(2000, $text.Length - $i)) }
+            "PICTURE-END $($_.Name)"
+          }
