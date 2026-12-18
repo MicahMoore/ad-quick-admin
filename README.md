@@ -114,6 +114,18 @@ To use PowerShell 7 instead, replace the first part of the target with `"C:\Prog
 
 **This tool changes real accounts.** Unlocks, password resets, attribute edits and group changes take effect in your directory as soon as you confirm them.
 
+### User Lookup
+
+Search by name, username or email address. One match opens straight away; with several, pick one from the list.
+
+- The coloured labels say whether the account is enabled, whether it is locked out, and when the password expires (or that it never does, or must be changed at next logon). Under them are the last logon, when the password was set, the bad-password count and the full distinguished name.
+- **Unlock Account** is offered when the account is locked out.
+- **Reset Password** opens a row with a suggested password. Use it or type your own (at least 8 characters), choose whether the user must change it at next logon, and press **Set Password**. **Copy** puts it on the clipboard.
+- **Disable** / **Enable** switches the account off and on.
+- **Require Change at Logon** sets or clears the "must change password at next logon" flag without resetting the password.
+- **Attributes** lists what the directory holds for the account; see [Editing attributes](#editing-attributes).
+- **Groups** lists its groups; see [Groups of a user or computer](#groups-of-a-user-or-computer).
+
 ### Computer Lookup
 
 Search for part of a computer's name, the start of its DNS name, or a word from its description. The page works the way User Lookup does:
@@ -134,6 +146,30 @@ The Groups tab on User Lookup and on Computer Lookup lists the groups the accoun
 - To take the account out of groups, select them and press **Remove from Selected**.
 - To add it to groups, type part of a group's name in **Add to groups**, press **Find**, select the ones you want in the list that appears, and press **Add**.
 
+### Editing attributes
+
+| Kind of attribute | Editable |
+| --- | --- |
+| Text (title, department, description, mail ...) | Yes |
+| Links to other objects, such as manager | Yes, as a distinguished name |
+| TRUE / FALSE | Yes |
+| Whole numbers, such as userAccountControl | Yes |
+| Large numbers, such as accountExpires | Yes; for date-type ones you can type a date |
+| Date-and-time attributes | No, view only |
+| Binary data (photos, certificates, SIDs) | No, view only |
+
+Attributes that hold several values take one per line. "Clear Value" removes the value entirely.
+
+### Group Lookup
+
+Search for part of a group's name. The search matches the words anywhere in the name and in any order, so `west folder` finds "Sales-West Region folder permissions".
+
+- **Members** lists who is in the selected group, with account, email and whether each is a user, computer or group. Tick **Include nested members** to also list everyone who is in it through another group.
+- **Export Members (CSV)** saves that list.
+- **Remove Selected** takes the selected members out of the group. Only direct members can be removed, so untick "Include nested members" first.
+- **Add Members** adds several people or computers at once: search, move the ones you want to the pending list with **>**, search again for more, then press **Add Pending to Group**.
+- **Combine list** is for one export across several groups. Select groups in the results and press **Add Selected to Combine List** (or double-click a group); repeat with other searches; then **Export Combined CSV** writes one list with each member once.
+
 ### Browse OUs
 
 The tree on the left starts at the domain. Press **+** to open a container; what is inside is read from the directory at that moment.
@@ -145,6 +181,19 @@ Selecting a container lists what is directly in it on the right: its sub-contain
 - **Pin** keeps the container that is showing at the top of the left pane, under *Pinned*, for one-click access. Press **Unpin** to take it off again, or select it under Pinned and press Delete. Pins are remembered between sessions, per domain, in `%APPDATA%\AD-QuickAdmin\pinned-ous.json`.
 
 Containers that AD Users and Computers hides unless "Advanced Features" is on are hidden here too. The page is for finding things; it does not move or create objects.
+
+### Port Test
+
+Type host names or IP addresses and ports, separated by commas or spaces; `3268-3269` is a range. The AD, Web and Remote access buttons fill in common sets. Each result is one of:
+
+| Result | Meaning |
+| --- | --- |
+| open | something accepted the connection |
+| closed | the computer answered and refused |
+| no answer | nothing came back within three seconds: a firewall dropped it, or nothing is at that address |
+| name not found | the host name could not be looked up |
+
+It is a spot check, limited to 256 host-and-port pairs at a time, and it only tests TCP.
 
 ### Network Adapters
 
