@@ -40,7 +40,10 @@ jobs:
       - name: Pictures of the real window
         if: matrix.shell == 'pwsh'
         continue-on-error: true
-        run: ./tests/Run-Tests.ps1 -Screenshots screenshots
+        run: |
+          # the runner's screen is 1024 wide, narrower than the window; give it a normal one
+          try { powershell -NoProfile -Command "Set-DisplayResolution -Width 1920 -Height 1080 -Force" | Out-Null } catch { "Screen size left as it is: $_" }
+          ./tests/Run-Tests.ps1 -Screenshots screenshots
 
       - name: Keep the pictures
         if: matrix.shell == 'pwsh'

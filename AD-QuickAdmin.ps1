@@ -147,7 +147,7 @@ catch {
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="AD Quick Admin" Height="760" Width="1160"
+        Title="AD Quick Admin" Height="760" Width="1160" MinHeight="520" MinWidth="940"
         WindowStartupLocation="CenterScreen"
         Background="#14161B" Foreground="#D8DBE2"
         FontFamily="JetBrains Mono, Cascadia Mono, Cascadia Code, Consolas, Courier New" FontSize="13"
@@ -485,6 +485,42 @@ $xaml = @'
       </Style.Triggers>
     </Style>
 
+    <!-- table cells whose text may not fit: cut with "..." and shown whole on hover -->
+    <Style x:Key="CellName" TargetType="TextBlock">
+      <Setter Property="Margin" Value="2,0"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="ToolTip" Value="{Binding Name}"/>
+      <Style.Triggers>
+        <Trigger Property="Text" Value="">
+          <Setter Property="ToolTip" Value="{x:Null}"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style x:Key="CellValue" TargetType="TextBlock">
+      <Setter Property="Margin" Value="2,0"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="ToolTip" Value="{Binding Value}"/>
+      <Style.Triggers>
+        <Trigger Property="Text" Value="">
+          <Setter Property="ToolTip" Value="{x:Null}"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style TargetType="ToolTip">
+      <Setter Property="Background" Value="{StaticResource BgDeep}"/>
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Dim}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="8,5"/>
+      <Setter Property="ContentTemplate">
+        <Setter.Value>
+          <DataTemplate>
+            <TextBlock Text="{Binding}" TextWrapping="Wrap" MaxWidth="560"/>
+          </DataTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <!-- slim dark scroll bars -->
     <Style x:Key="ScrollThumb" TargetType="Thumb">
       <Setter Property="Template">
@@ -627,9 +663,9 @@ $xaml = @'
 
         <Grid Grid.Row="1">
           <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="320" MinWidth="180"/>
+            <ColumnDefinition Width="280" MinWidth="160"/>
             <ColumnDefinition Width="Auto"/>
-            <ColumnDefinition Width="*" MinWidth="320"/>
+            <ColumnDefinition Width="*" MinWidth="360"/>
           </Grid.ColumnDefinitions>
           <GridSplitter x:Name="SplitUsers" Grid.Column="1" Style="{StaticResource PaneSplitter}" Margin="6,0"/>
 
@@ -729,9 +765,11 @@ $xaml = @'
                     <DataGrid x:Name="DgAttrs" AutoGenerateColumns="False" IsReadOnly="True"
                               CanUserAddRows="False" FontSize="12" SelectionUnit="Cell">
                       <DataGrid.Columns>
-                        <DataGridTextColumn Header="Attribute" Binding="{Binding Name}" Width="250"/>
-                        <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="*"/>
-                        <DataGridTextColumn Header="" Binding="{Binding Access}" Width="84"/>
+                        <DataGridTextColumn Header="Attribute" Binding="{Binding Name}" Width="2*" MinWidth="110"
+                                            ElementStyle="{StaticResource CellName}"/>
+                        <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="3*" MinWidth="110"
+                                            ElementStyle="{StaticResource CellValue}"/>
+                        <DataGridTextColumn Header="" Binding="{Binding Access}" Width="80"/>
                       </DataGrid.Columns>
                     </DataGrid>
                   </DockPanel>
@@ -771,9 +809,9 @@ $xaml = @'
 
         <Grid Grid.Row="1">
           <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="320" MinWidth="180"/>
+            <ColumnDefinition Width="280" MinWidth="160"/>
             <ColumnDefinition Width="Auto"/>
-            <ColumnDefinition Width="*" MinWidth="320"/>
+            <ColumnDefinition Width="*" MinWidth="360"/>
           </Grid.ColumnDefinitions>
           <GridSplitter x:Name="SplitComputers" Grid.Column="1" Style="{StaticResource PaneSplitter}" Margin="6,0"/>
 
@@ -855,9 +893,11 @@ $xaml = @'
                     <DataGrid x:Name="DgCompAttrs" AutoGenerateColumns="False" IsReadOnly="True"
                               CanUserAddRows="False" FontSize="12" SelectionUnit="Cell">
                       <DataGrid.Columns>
-                        <DataGridTextColumn Header="Attribute" Binding="{Binding Name}" Width="250"/>
-                        <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="*"/>
-                        <DataGridTextColumn Header="" Binding="{Binding Access}" Width="84"/>
+                        <DataGridTextColumn Header="Attribute" Binding="{Binding Name}" Width="2*" MinWidth="110"
+                                            ElementStyle="{StaticResource CellName}"/>
+                        <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="3*" MinWidth="110"
+                                            ElementStyle="{StaticResource CellValue}"/>
+                        <DataGridTextColumn Header="" Binding="{Binding Access}" Width="80"/>
                       </DataGrid.Columns>
                     </DataGrid>
                   </DockPanel>
@@ -914,16 +954,16 @@ $xaml = @'
 
         <Grid Grid.Row="1">
           <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="350" MinWidth="200"/>
+            <ColumnDefinition Width="300" MinWidth="180"/>
             <ColumnDefinition Width="Auto"/>
-            <ColumnDefinition Width="*" MinWidth="320"/>
+            <ColumnDefinition Width="*" MinWidth="360"/>
           </Grid.ColumnDefinitions>
           <GridSplitter x:Name="SplitGroups" Grid.Column="1" Style="{StaticResource PaneSplitter}" Margin="6,0"/>
 
           <!-- group results (multi-select) -->
           <Border Grid.Column="0" Style="{StaticResource Card}">
             <DockPanel>
-              <TextBlock DockPanel.Dock="Top" x:Name="TxtGroupCount" Text="Results  (Ctrl/Shift-click to multi-select)"
+              <TextBlock DockPanel.Dock="Top" x:Name="TxtGroupCount" Text="Results"
                          Style="{StaticResource Heading}" Margin="0,0,0,6" TextWrapping="Wrap"/>
               <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
                 <Button x:Name="BtnAddToCombine" Style="{StaticResource BtnGhost}"
@@ -995,10 +1035,11 @@ $xaml = @'
                   <DataGrid x:Name="DgMembers" Margin="0,10,0,0" AutoGenerateColumns="False" IsReadOnly="True"
                             CanUserAddRows="False" FontSize="12" SelectionUnit="Cell">
                     <DataGrid.Columns>
-                      <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*"/>
-                      <DataGridTextColumn Header="Account" Binding="{Binding Account}" Width="160"/>
-                      <DataGridTextColumn Header="Email" Binding="{Binding Email}" Width="250"/>
-                      <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="70"/>
+                      <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="3*" MinWidth="110"
+                                          ElementStyle="{StaticResource CellName}"/>
+                      <DataGridTextColumn Header="Account" Binding="{Binding Account}" Width="2*" MinWidth="90"/>
+                      <DataGridTextColumn Header="Email" Binding="{Binding Email}" Width="3*" MinWidth="110"/>
+                      <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="76"/>
                     </DataGrid.Columns>
                   </DataGrid>
                 </TabItem>
@@ -1111,10 +1152,10 @@ $xaml = @'
         <DataGrid x:Name="DgPorts" Grid.Row="4" AutoGenerateColumns="False" IsReadOnly="True"
                   CanUserAddRows="False" FontSize="12" SelectionUnit="Cell">
           <DataGrid.Columns>
-            <DataGridTextColumn Header="Host" Binding="{Binding Host}" Width="260"/>
-            <DataGridTextColumn Header="Address" Binding="{Binding Address}" Width="170"/>
-            <DataGridTextColumn Header="Port" Binding="{Binding Port}" Width="80"/>
-            <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="*">
+            <DataGridTextColumn Header="Host" Binding="{Binding Host}" Width="2*" MinWidth="130"/>
+            <DataGridTextColumn Header="Address" Binding="{Binding Address}" Width="130"/>
+            <DataGridTextColumn Header="Port" Binding="{Binding Port}" Width="64"/>
+            <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="3*" MinWidth="170">
               <DataGridTextColumn.ElementStyle>
                 <Style TargetType="TextBlock">
                   <Style.Triggers>
@@ -1151,8 +1192,9 @@ $xaml = @'
         <DataGrid x:Name="DgNet" Grid.Row="2" AutoGenerateColumns="False" IsReadOnly="True"
                   CanUserAddRows="False" FontSize="12" SelectionUnit="Cell">
           <DataGrid.Columns>
-            <DataGridTextColumn Header="Adapter" Binding="{Binding Name}" Width="170"/>
-            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="90">
+            <DataGridTextColumn Header="Adapter" Binding="{Binding Name}" Width="12*" MinWidth="90"
+                                ElementStyle="{StaticResource CellName}"/>
+            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="112">
               <DataGridTextColumn.ElementStyle>
                 <Style TargetType="TextBlock">
                   <Style.Triggers>
@@ -1163,12 +1205,12 @@ $xaml = @'
                 </Style>
               </DataGridTextColumn.ElementStyle>
             </DataGridTextColumn>
-            <DataGridTextColumn Header="IPv4 address" Binding="{Binding Address}" Width="150"/>
-            <DataGridTextColumn Header="Gateway" Binding="{Binding Gateway}" Width="120"/>
-            <DataGridTextColumn Header="DNS servers" Binding="{Binding Dns}" Width="190"/>
-            <DataGridTextColumn Header="Set by" Binding="{Binding Source}" Width="70"/>
-            <DataGridTextColumn Header="MAC" Binding="{Binding Mac}" Width="140"/>
-            <DataGridTextColumn Header="Device" Binding="{Binding Device}" Width="*"/>
+            <DataGridTextColumn Header="IPv4 address" Binding="{Binding Address}" Width="13*" MinWidth="125"/>
+            <DataGridTextColumn Header="Gateway" Binding="{Binding Gateway}" Width="10*" MinWidth="100"/>
+            <DataGridTextColumn Header="DNS servers" Binding="{Binding Dns}" Width="16*" MinWidth="110"/>
+            <DataGridTextColumn Header="Set by" Binding="{Binding Source}" Width="66"/>
+            <DataGridTextColumn Header="MAC" Binding="{Binding Mac}" Width="142"/>
+            <DataGridTextColumn Header="Device" Binding="{Binding Device}" Width="14*" MinWidth="90"/>
           </DataGrid.Columns>
         </DataGrid>
       </Grid>
@@ -1500,6 +1542,15 @@ function Format-LdapValue {
     "$Value"
 }
 
+function Join-Facts {
+    # Joins short "label: value" facts into one line that, where it has to wrap,
+    # breaks between facts and not inside one (the spaces inside are made
+    # non-breaking).
+    param([string[]]$Facts)
+    $nbsp = [string][char]0xA0
+    (@($Facts | Where-Object { $_ }) | ForEach-Object { $_ -replace ' ', $nbsp }) -join '     '
+}
+
 function Get-Prop {  # first value of an LDAP property from a SearchResult, or $null
     param($Result, [string]$Name)
     if ($Result.Properties.Contains($Name) -and $Result.Properties[$Name].Count -gt 0) {
@@ -1643,7 +1694,7 @@ function Load-User {
         $pwdSet    = Format-LdapValue 'pwdlastset' (Get-Prop $r 'pwdlastset')
         if (-not $lastLogon) { $lastLogon = 'never' }
         $bad = Get-Prop $r 'badpwdcount'; if ($null -eq $bad) { $bad = 0 }
-        $ui.TxtMeta.Text = "Last logon: $lastLogon     Password set: $pwdSet     Bad pwd count: $bad"
+        $ui.TxtMeta.Text = Join-Facts "Last logon: $lastLogon", "Password set: $pwdSet", "Bad pwd count: $bad"
         $ui.TxtDn.Text = "DN: $dn"      # the whole distinguished name: the account's own name, then where it lives
 
         # attributes table
@@ -1661,7 +1712,7 @@ function Load-User {
             } | Sort-Object Name)
         }
         $ui.LbGroups.ItemsSource = $groups
-        $ui.TxtUserGroupCount.Text = "$($groups.Count) group(s).  Ctrl/Shift-click to select several."
+        $ui.TxtUserGroupCount.Text = "$($groups.Count) group(s)"
         $ui.BtnLeaveGroups.IsEnabled = $false
         $ui.DetailGrid.Visibility = 'Visible'
         Set-Status "Loaded $($script:CurrentSam)." 'ok'
@@ -2052,7 +2103,7 @@ function Invoke-GroupSearch {
         Set-Status "Searching groups for '$q'..."
         $results = @(Find-Groups $q)
         $ui.LbGroupResults.ItemsSource = $results
-        $ui.TxtGroupCount.Text = "Results ($($results.Count))  (Ctrl/Shift-click to multi-select)"
+        $ui.TxtGroupCount.Text = "Results ($($results.Count))"
         if ($results.Count -eq 1) { $ui.LbGroupResults.SelectedIndex = 0 }
         Set-Status "$($results.Count) group(s) found." 'ok'
     }
@@ -2391,12 +2442,12 @@ function Load-Computer {
         $pwdSet = Format-LdapValue 'pwdlastset' (Get-Prop $r 'pwdlastset')
         $created = Get-Prop $r 'whencreated'
         if ($created -is [datetime]) { $created = $created.ToLocalTime().ToString('MMM d, yyyy') }
-        $ui.TxtCompMeta.Text = "Last logon: $lastLogon     Machine password set: $pwdSet     Created: $created"
+        $ui.TxtCompMeta.Text = Join-Facts "Last logon: $lastLogon", "Machine password set: $pwdSet", "Created: $created"
         $about = @()
         $desc = [string](Get-Prop $r 'description'); if ($desc) { $about += "Description: $desc" }
         $where = [string](Get-Prop $r 'location');   if ($where) { $about += "Location: $where" }
         $owner = [string](Get-Prop $r 'managedby');  if ($owner) { $about += "Managed by: $(Get-DnName $owner)" }
-        $ui.TxtCompDesc.Text = $about -join '     '
+        $ui.TxtCompDesc.Text = Join-Facts $about
         $ui.TxtCompDesc.Visibility = if ($about.Count) { 'Visible' } else { 'Collapsed' }
         $ui.TxtCompDn.Text = "DN: $Dn"
 
@@ -2415,7 +2466,7 @@ function Load-Computer {
             } | Sort-Object Name)
         }
         $ui.LbCompGroups.ItemsSource = $groups
-        $ui.TxtCompGroupCount.Text = "$($groups.Count) group(s).  Ctrl/Shift-click to select several."
+        $ui.TxtCompGroupCount.Text = "$($groups.Count) group(s)"
         $ui.BtnCompLeaveGroups.IsEnabled = $false
         $ui.CompDetail.Visibility = 'Visible'
         Set-Status "Loaded $name." 'ok'

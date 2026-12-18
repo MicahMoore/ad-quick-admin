@@ -356,11 +356,11 @@ function Add-Jordan([hashtable]$With = @{}) {
     Rule '\(anr=riv' { New-Result @{ displayName = 'Jordan Rivera'; name = 'Jordan Rivera'; sAMAccountName = 'jrivera'; distinguishedName = $userDn } }
     # what the directory says the account may hold, and what we may write
     $entry = New-Object AdqaTest.Entry
-    $entry.Path = $userDn
+    $entry.Path = $values.distinguishedName
     $entry.Properties['userAccountControl'].Value = $values.userAccountControl
     $entry.Properties['allowedAttributes'].Value = @('accountExpires', 'badPwdCount', 'cn', 'department', 'description', 'displayName', 'distinguishedName', 'mail', 'manager', 'memberOf', 'msNPAllowDialin', 'name', 'objectGUID', 'otherTelephone', 'pwdLastSet', 'sAMAccountName', 'thumbnailPhoto', 'title', 'userAccountControl', 'userPrincipalName', 'whenCreated')
     $entry.Properties['allowedAttributesEffective'].Value = @('accountExpires', 'department', 'description', 'displayName', 'mail', 'manager', 'msNPAllowDialin', 'otherTelephone', 'pwdLastSet', 'sAMAccountName', 'thumbnailPhoto', 'title', 'userAccountControl', 'userPrincipalName', 'whenCreated')
-    $script:Fake.Entries[$userDn] = $entry
+    $script:Fake.Entries[$values.distinguishedName] = $entry
     # the schema, for the attributes the tests edit
     $schema = @{
         title = '2.5.5.12,1'; description = '2.5.5.12,0'; otherTelephone = '2.5.5.12,0'; manager = '2.5.5.1,1'
@@ -413,6 +413,7 @@ function Tick($Box, [bool]$On) { $Box.IsChecked = $On; Click $Box }
 function Rows($Grid) { @($Grid.ItemsSource) }
 function Attr([string]$Name) { $script:AttrList | Where-Object { $_.Name -eq $Name } | Select-Object -First 1 }
 function CompAttr([string]$Name) { $script:CompAttrList | Where-Object { $_.Name -eq $Name } | Select-Object -First 1 }
+function Plain([string]$Text) { $Text -replace [string][char]0xA0, ' ' }      # non-breaking spaces as ordinary ones
 function StatusColour { ('' + $ui.TxtStatus.Foreground).ToUpperInvariant() }
 $Red = '#FFFF6B68'; $Green = '#FF8FD68F'
 
@@ -486,7 +487,8 @@ AppTest 'a search lists matches and opens the only one' {
     Equal $ui.ChipEnabledText.Text 'Enabled'
     Equal $ui.ChipLockedText.Text 'LOCKED OUT'
     True ($ui.ChipPwdText.Text -like 'Password expires *') $ui.ChipPwdText.Text
-    True ($ui.TxtMeta.Text -like 'Last logon: *Password set: *Bad pwd count: 5') $ui.TxtMeta.Text
+    True ((Plain $ui.TxtMeta.Text) -like 'Last logon: *Password set: *Bad pwd count: 5') $ui.TxtMeta.Text
+    True ($ui.TxtMeta.Text -match "Last$([char]0xA0)logon:.*\S {5}Password$([char]0xA0)set:") 'the line can wrap between facts but not inside one'
     Equal $ui.TxtDn.Text 'DN: CN=Jordan Rivera,OU=Staff,DC=example,DC=com' 'the whole distinguished name, the account''s own name included'
     True $ui.BtnUnlock.IsEnabled 'Unlock is offered for a locked account'
     Equal ((@($ui.LbGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Facilities Management, VPN Users'
@@ -578,7 +580,7 @@ AppTest 'a write the directory refuses is reported, not swallowed' {
 AppTest 'the Groups tab takes the account out of the groups selected there' {
     Load-User 'jrivera'
     $vpn = 'CN=VPN Users,OU=Groups,DC=example,DC=com'
-    Equal $ui.TxtUserGroupCount.Text '2 group(s).  Ctrl/Shift-click to select several.'
+    Equal $ui.TxtUserGroupCount.Text '2 group(s)'
     True (-not $ui.BtnLeaveGroups.IsEnabled) 'nothing to remove until a group is selected'
     $ui.LbGroups.SelectedIndex = 1
     True $ui.BtnLeaveGroups.IsEnabled 'selecting a group offers Remove'
@@ -810,7 +812,7 @@ AppTest 'group search matches words anywhere in the name and shows members' {
     Click $ui.BtnGroupSearch
     True ((LastSearch).Filter -like '*(cn=*west folder*)*' -or $script:Fake.Searches[0].Filter -like '*(cn=*west folder*)*') 'the whole phrase is tried'
     True ($script:Fake.Searches[0].Filter -like '*(&(cn=*west*)(cn=*folder*))*') "and each word separately: $($script:Fake.Searches[0].Filter)"
-    Equal $ui.TxtGroupCount.Text 'Results (1)  (Ctrl/Shift-click to multi-select)'
+    Equal $ui.TxtGroupCount.Text 'Results (1)'
     Equal $ui.TxtGroupName.Text 'Sales-West Region folder permissions'
     Equal ((Rows $ui.DgMembers | ForEach-Object { "$($_.Name)/$($_.Type)" }) -join ', ') 'Jordan Rivera/user, Sam Okafor/user, West Contractors/group'
     Equal $ui.TxtMemberCount.Text '3 member(s)'
@@ -929,11 +931,11 @@ AppTest 'a search lists computers and opens the only match' {
     Equal $ui.ChipCompEnabledText.Text 'Enabled'
     Equal $ui.ChipCompSeenText.Text 'Active in the last two weeks'
     Equal $ui.ChipCompOsText.Text 'Windows 11 Enterprise  10.0 (22631)'
-    True ($ui.TxtCompMeta.Text -like 'Last logon: *Machine password set: *Created: Mar 5, 2024') $ui.TxtCompMeta.Text
-    Equal $ui.TxtCompDesc.Text 'Description: Front desk     Location: HQ, floor 2     Managed by: Jordan Rivera'
+    True ((Plain $ui.TxtCompMeta.Text) -like 'Last logon: *Machine password set: *Created: Mar 5, 2024') $ui.TxtCompMeta.Text
+    Equal (Plain $ui.TxtCompDesc.Text) 'Description: Front desk     Location: HQ, floor 2     Managed by: Jordan Rivera'
     Equal $ui.TxtCompDn.Text "DN: $pcDn"
     Equal ((@($ui.LbCompGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Kiosk PCs, Wired 802.1X'
-    Equal $ui.TxtCompGroupCount.Text '2 group(s).  Ctrl/Shift-click to select several.'
+    Equal $ui.TxtCompGroupCount.Text '2 group(s)'
     Equal $ui.TxtStatus.Text '1 computer(s) found.'
     True ((LastSearch).Scope -eq 'Base' -or ($script:Fake.Searches | Where-Object { $_.Base -eq $pcDn -and $_.Scope -eq 'Base' })) 'the computer is read by its own path'
 }
@@ -961,7 +963,7 @@ AppTest 'a computer that has gone quiet, or never logged on, is flagged' {
     Equal $ui.ChipCompSeenText.Text 'Never logged on'
     Equal $ui.ChipCompOsText.Text 'Operating system not recorded'
     Equal ('' + $ui.TxtCompDesc.Visibility) 'Collapsed' 'no empty line where the description would be'
-    True ($ui.TxtCompMeta.Text -like 'Last logon: never*') $ui.TxtCompMeta.Text
+    True ((Plain $ui.TxtCompMeta.Text) -like 'Last logon: never*') $ui.TxtCompMeta.Text
 }
 AppTest 'Disable asks first; Enable does not' {
     Load-Computer $pcDn
