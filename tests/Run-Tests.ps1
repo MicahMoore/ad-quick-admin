@@ -358,7 +358,7 @@ function Add-Jordan([hashtable]$With = @{}) {
     $entry = New-Object AdqaTest.Entry
     $entry.Path = $values.distinguishedName
     $entry.Properties['userAccountControl'].Value = $values.userAccountControl
-    $entry.Properties['allowedAttributes'].Value = @('accountExpires', 'badPwdCount', 'cn', 'department', 'description', 'displayName', 'distinguishedName', 'mail', 'manager', 'memberOf', 'msNPAllowDialin', 'name', 'objectGUID', 'otherTelephone', 'pwdLastSet', 'sAMAccountName', 'thumbnailPhoto', 'title', 'userAccountControl', 'userPrincipalName', 'whenCreated')
+    $entry.Properties['allowedAttributes'].Value = @('accountExpires', 'badPwdCount', 'cn', 'department', 'description', 'displayName', 'distinguishedName', 'lastLogonTimestamp', 'mail', 'manager', 'memberOf', 'msNPAllowDialin', 'name', 'objectGUID', 'otherTelephone', 'pwdLastSet', 'sAMAccountName', 'thumbnailPhoto', 'title', 'userAccountControl', 'userPrincipalName', 'whenCreated')
     $entry.Properties['allowedAttributesEffective'].Value = @('accountExpires', 'department', 'description', 'displayName', 'mail', 'manager', 'msNPAllowDialin', 'otherTelephone', 'pwdLastSet', 'sAMAccountName', 'thumbnailPhoto', 'title', 'userAccountControl', 'userPrincipalName', 'whenCreated')
     $script:Fake.Entries[$values.distinguishedName] = $entry
     # the schema, for the attributes the tests edit
@@ -1199,11 +1199,8 @@ if ($Screenshots) {
         $script:ShotName = $Name; $script:ShotBody = $Arrange; $script:ShotWidth = $Width
         Test "picture: $Name" -NeedsWindows {
             Reset-Fake
-            # a name with a comma in it and a long path: the hard case for the DN line
-            Add-Jordan @{
-                distinguishedName = 'CN=Rivera\, Jordan,OU=Field Staff,OU=Users,OU=Head Office,OU=Regions,DC=corp,DC=example,DC=com'
-                displayName = 'Rivera, Jordan'
-            }
+            # a long path, so the DN line has to wrap
+            Add-Jordan @{ distinguishedName = 'CN=Jordan Rivera,OU=Field Staff,OU=Users,OU=Head Office,OU=Regions,DC=example,DC=com' }
             Add-Groups
             Add-Computer
             . $app -NoShow -TestSetup $FakeSetup
@@ -1216,8 +1213,13 @@ if ($Screenshots) {
         }
     }
 
-    Shot 'users' { Load-User 'jrivera' }
-    Shot 'users-narrow' { Load-User 'jrivera' } -Width 900
+    Shot 'users' { $ui.TxtSearch.Text = 'riv'; Click $ui.BtnSearch }
+    Shot 'users-narrow' {
+        # the hard case for the DN line: a name with a comma in it, in the smallest window
+        $script:Fake.Jordan.distinguishedName = 'CN=Rivera\, Jordan,OU=Field Staff,OU=Users,OU=Head Office,OU=Regions,DC=corp,DC=example,DC=com'
+        $script:Fake.Jordan.displayName = 'Rivera, Jordan'
+        Load-User 'jrivera'
+    } -Width 900
     Shot 'attribute-editor' {
         Load-User 'jrivera'
         Tick $ui.ChkAttrAll $true

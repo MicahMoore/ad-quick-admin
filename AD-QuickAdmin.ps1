@@ -1192,9 +1192,9 @@ $xaml = @'
         <DataGrid x:Name="DgNet" Grid.Row="2" AutoGenerateColumns="False" IsReadOnly="True"
                   CanUserAddRows="False" FontSize="12" SelectionUnit="Cell">
           <DataGrid.Columns>
-            <DataGridTextColumn Header="Adapter" Binding="{Binding Name}" Width="12*" MinWidth="90"
+            <DataGridTextColumn Header="Adapter" Binding="{Binding Name}" Width="10*" MinWidth="84"
                                 ElementStyle="{StaticResource CellName}"/>
-            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="112">
+            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="104">
               <DataGridTextColumn.ElementStyle>
                 <Style TargetType="TextBlock">
                   <Style.Triggers>
@@ -1205,12 +1205,12 @@ $xaml = @'
                 </Style>
               </DataGridTextColumn.ElementStyle>
             </DataGridTextColumn>
-            <DataGridTextColumn Header="IPv4 address" Binding="{Binding Address}" Width="13*" MinWidth="125"/>
-            <DataGridTextColumn Header="Gateway" Binding="{Binding Gateway}" Width="10*" MinWidth="100"/>
-            <DataGridTextColumn Header="DNS servers" Binding="{Binding Dns}" Width="16*" MinWidth="110"/>
-            <DataGridTextColumn Header="Set by" Binding="{Binding Source}" Width="66"/>
-            <DataGridTextColumn Header="MAC" Binding="{Binding Mac}" Width="142"/>
-            <DataGridTextColumn Header="Device" Binding="{Binding Device}" Width="14*" MinWidth="90"/>
+            <DataGridTextColumn Header="IPv4 address" Binding="{Binding Address}" Width="12*" MinWidth="122"/>
+            <DataGridTextColumn Header="Gateway" Binding="{Binding Gateway}" Width="9*" MinWidth="96"/>
+            <DataGridTextColumn Header="DNS servers" Binding="{Binding Dns}" Width="17*" MinWidth="178"/>
+            <DataGridTextColumn Header="Set by" Binding="{Binding Source}" Width="62"/>
+            <DataGridTextColumn Header="MAC" Binding="{Binding Mac}" Width="136"/>
+            <DataGridTextColumn Header="Device" Binding="{Binding Device}" Width="10*" MinWidth="84"/>
           </DataGrid.Columns>
         </DataGrid>
       </Grid>
