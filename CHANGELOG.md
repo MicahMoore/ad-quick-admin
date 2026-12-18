@@ -13,4 +13,4 @@ The first release.
 - **Port Test**: check which TCP ports answer on one or more computers, several at once.
 - **Domain controller**: the title line shows which DC is answering and follows it when Windows switches; a pick-list lets you choose a specific one.
 - **Password Generator**.
-- Dark, terminal-style theme. Talks plain LDAP, so RSAT is not needed.
+- Dark, terminal-style theme with panes that can be resized by dragging the dividers between them. Talks plain LDAP, so RSAT is not needed.

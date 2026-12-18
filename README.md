@@ -46,12 +46,48 @@ Options:
 .\AD-QuickAdmin.ps1 -PromptCredential            # sign in with a different account
 ```
 
+## Pin it to the taskbar
+
+A shortcut lets you start the app like any other program, with no console window left open.
+
+1. Right-click the desktop and choose **New > Shortcut**.
+2. For the location, enter this on one line, with your own path to the script in the quotes:
+
+   ```
+   C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "C:\Tools\ad-quick-admin\AD-QuickAdmin.ps1"
+   ```
+
+3. Name it `AD Quick Admin` and finish.
+4. Right-click the new shortcut and choose **Properties**. On the **Shortcut** tab:
+   - Set **Start in** to `C:\Windows\System32\WindowsPowerShell\v1.0`.
+   - Optional: press **Advanced...** and tick **Run as administrator** (see below).
+   - Optional: press **Change Icon...** to give it something other than the PowerShell icon.
+5. Right-click the shortcut and choose **Pin to taskbar**. On Windows 11 that may be under **Show more options**. The shortcut can stay on the desktop too.
+
+What the options do:
+
+| Option | Why it is there |
+| --- | --- |
+| `-NoProfile` | starts faster and ignores anything in your PowerShell profile |
+| `-WindowStyle Hidden` | hides the console window, so only the app's own window shows (the console may flash briefly at start) |
+| `-ExecutionPolicy Bypass` | lets this one script run without changing the machine's policy |
+| `-File "..."` | the script to run; it must come last, and the path needs quotes if it has spaces |
+
+**Run as administrator** is not needed by the app itself: what you can do in the directory depends on the account, not on local administrator rights. Tick it if your directory rights belong to a separate admin account - Windows then asks for that account when you start the app, and the app runs as it. The alternative is to leave it unticked and add `-PromptCredential` to the end of the target.
+
+**Start in** can be any folder that exists; the app does not use it.
+
+If nothing appears when you click the shortcut, the hidden console is hiding an error. Take `-WindowStyle Hidden` out of the target and put `-NoExit` in its place, start it again, and read the message. The usual causes are a wrong path to the script or missing quotes around it.
+
+To use PowerShell 7 instead, replace the first part of the target with `"C:\Program Files\PowerShell\7\pwsh.exe"`.
+
 ## Using it
 
 - Press Enter in a search box to search.
 - Ctrl-click or Shift-click selects several rows.
 - Double-click adds a group to the combine list, adds a person to the pending list, or opens an attribute for editing.
 - Anything that changes the directory asks first, except unlocking and enabling an account.
+- Drag the thin line between two panes to resize them: the sidebar, and the list and details on the User and Group pages.
 - The line at the bottom reports what just happened; errors from the directory appear there in red.
 
 **This tool changes real accounts.** Unlocks, password resets, attribute edits and group changes take effect in your directory as soon as you confirm them.
@@ -115,7 +151,7 @@ The release workflow first checks that the version is new, then runs the tests, 
 ## Status
 
 - The tests build the real window on Windows and exercise every feature against stand-ins for the directory. That checks the app's own logic and layout; it does not check behaviour against a real Active Directory.
-- It has not yet been run against a real directory in its current form. Try changes on a test account first.
+- Try changes on a test account first.
 
 ## License
 

@@ -133,6 +133,19 @@ Test 'generated passwords have the asked length and character classes' {
     True ($plain -match '^[A-Za-z0-9]+$') "no symbols when they are turned off: '$plain'"
 }
 
+. ([scriptblock]::Create((Import-AppFunction 'Split-Dn', 'Get-DnParent', 'Get-DnName') -join "`n"))
+Test 'directory paths are split on real separators, not on commas inside names' {
+    $dn = 'CN=Rivera\, Jordan,OU=Staff\, Field,OU=Users,DC=example,DC=com'
+    Equal ((Split-Dn $dn) -join ' | ') 'CN=Rivera\, Jordan | OU=Staff\, Field | OU=Users | DC=example | DC=com'
+    Equal (Get-DnParent $dn) 'OU=Staff\, Field,OU=Users,DC=example,DC=com' 'the whole container path, commas and all'
+    Equal (Get-DnName $dn) 'Rivera, Jordan' 'the name as a person reads it'
+    Equal (Get-DnParent 'CN=Jordan Rivera,OU=Staff,DC=example,DC=com') 'OU=Staff,DC=example,DC=com'
+    Equal (Get-DnName 'CN=R\+D Team,OU=Groups,DC=example,DC=com') 'R+D Team'
+    Equal (Get-DnName 'CN=Back\\slash,DC=example,DC=com') 'Back\slash' 'an escaped backslash is one backslash'
+    Equal (Get-DnParent 'DC=com') ''
+    Equal (Get-DnName '') ''
+}
+
 . ([scriptblock]::Create((Import-AppFunction 'ConvertTo-HostList', 'ConvertTo-PortList', 'Resolve-PortHost', 'Test-TcpPorts') -join "`n"))
 $script:PortCheckLimit = 256
 $script:PortTimeoutMs = 3000
@@ -359,6 +372,21 @@ AppTest 'the layout loads, every control exists, and it starts on User Lookup' {
     Equal $ui.TxtDomain.Text 'example.com'
     Equal $ui.TxtStatus.Text 'Ready. Connected to dc02.example.com.'
 }
+AppTest 'the panes are separated by dividers that can be dragged' {
+    foreach ($name in 'SplitSide', 'SplitUsers', 'SplitGroups') {
+        True ($ui[$name] -is [System.Windows.Controls.GridSplitter]) "$name is a draggable divider"
+        Equal ('' + $ui[$name].ResizeDirection) 'Columns'
+        Equal ('' + $ui[$name].ResizeBehavior) 'PreviousAndNext'
+    }
+    # neither side of a divider can be squeezed away
+    $columns = $ui.SplitSide.Parent.ColumnDefinitions
+    True ($columns[0].MinWidth -ge 100 -and $columns[2].MinWidth -ge 300) 'the sidebar and the page keep a minimum width'
+    $columns = $ui.SplitUsers.Parent.ColumnDefinitions
+    True ($columns[0].MinWidth -ge 100 -and $columns[2].MinWidth -ge 300) 'so do the results list and the details'
+    # resizing the sidebar is a matter of changing its column, which the divider does
+    $ui.SplitSide.Parent.ColumnDefinitions[0].Width = New-Object System.Windows.GridLength 300
+    Equal $ui.SplitSide.Parent.ColumnDefinitions[0].Width.Value 300
+}
 AppTest 'the sidebar switches pages' {
     $ui.NavGroups.IsChecked = $true
     Equal ('' + $ui.PanelGroups.Visibility) 'Visible'
@@ -381,10 +409,19 @@ AppTest 'a search lists matches and opens the only one' {
     Equal $ui.ChipEnabledText.Text 'Enabled'
     Equal $ui.ChipLockedText.Text 'LOCKED OUT'
     True ($ui.ChipPwdText.Text -like 'Password expires *') $ui.ChipPwdText.Text
-    True ($ui.TxtMeta.Text -like '*Bad pwd count: 5*OU: OU=Staff,DC=example,DC=com') $ui.TxtMeta.Text
+    True ($ui.TxtMeta.Text -like 'Last logon: *Password set: *Bad pwd count: 5') $ui.TxtMeta.Text
+    Equal $ui.TxtOu.Text 'OU: OU=Staff,DC=example,DC=com'
     True $ui.BtnUnlock.IsEnabled 'Unlock is offered for a locked account'
     Equal ((@($ui.LbGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Facilities Management, VPN Users'
     Equal $ui.TxtStatus.Text '1 result(s).'
+}
+AppTest 'names and OUs that contain commas are shown whole' {
+    $script:Fake.Jordan.distinguishedName = 'CN=Rivera\, Jordan,OU=Staff\, Field Offices,OU=Users,DC=example,DC=com'
+    $script:Fake.Jordan.memberOf = @('CN=Managers\, West,OU=Groups,DC=example,DC=com', 'CN=VPN Users,OU=Groups,DC=example,DC=com')
+    Load-User 'jrivera'
+    Equal $ui.TxtOu.Text 'OU: OU=Staff\, Field Offices,OU=Users,DC=example,DC=com' 'the OU is not cut at the comma in the name'
+    Equal ((@($ui.LbGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ' / ') 'Managers, West / VPN Users'
+    Equal ('' + $ui.TxtOu.TextWrapping) 'Wrap' 'a long path wraps instead of being cut off'
 }
 AppTest 'a search with no match says so' {
     $ui.TxtSearch.Text = 'nobody'

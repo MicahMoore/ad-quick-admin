@@ -342,6 +342,35 @@ $xaml = @'
       <Setter Property="BorderThickness" Value="1"/>
     </Style>
 
+    <!-- the divider between two panes: drag it to resize them. It looks like the
+         thin rule it replaces, and turns cyan under the mouse. -->
+    <Style x:Key="PaneSplitter" TargetType="GridSplitter">
+      <Setter Property="Width" Value="9"/>
+      <Setter Property="HorizontalAlignment" Value="Center"/>
+      <Setter Property="VerticalAlignment" Value="Stretch"/>
+      <Setter Property="ResizeDirection" Value="Columns"/>
+      <Setter Property="ResizeBehavior" Value="PreviousAndNext"/>
+      <Setter Property="Cursor" Value="SizeWE"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="GridSplitter">
+            <Border Background="Transparent">
+              <Border x:Name="line" Width="1" HorizontalAlignment="Center" Background="{StaticResource Rule}"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="line" Property="Background" Value="{StaticResource Cyan}"/>
+              </Trigger>
+              <Trigger Property="IsDragging" Value="True">
+                <Setter TargetName="line" Property="Background" Value="{StaticResource Cyan}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <!-- headings inside a pane, and the small dim captions -->
     <Style x:Key="Heading" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{StaticResource Cyan}"/>
@@ -538,9 +567,9 @@ $xaml = @'
 
     <Grid Grid.Row="2">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="226"/>
-        <ColumnDefinition Width="1"/>
-        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="226" MinWidth="150" MaxWidth="460"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="*" MinWidth="500"/>
       </Grid.ColumnDefinitions>
 
       <!-- SIDEBAR -->
@@ -557,7 +586,7 @@ $xaml = @'
         <RadioButton x:Name="NavPorts" Style="{StaticResource NavItem}" Content="Port Test"/>
         <RadioButton x:Name="NavPwGen" Style="{StaticResource NavItem}" Content="Password Generator"/>
       </StackPanel>
-      <Border Grid.Column="1" Background="{StaticResource Rule}"/>
+      <GridSplitter x:Name="SplitSide" Grid.Column="1" Style="{StaticResource PaneSplitter}"/>
 
       <!-- USERS PANEL -->
       <Grid x:Name="PanelUsers" Grid.Column="2" Margin="18,12,18,10">
@@ -576,12 +605,14 @@ $xaml = @'
 
         <Grid Grid.Row="1">
           <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="320"/>
-            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="320" MinWidth="180"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*" MinWidth="320"/>
           </Grid.ColumnDefinitions>
+          <GridSplitter x:Name="SplitUsers" Grid.Column="1" Style="{StaticResource PaneSplitter}" Margin="6,0"/>
 
           <!-- results -->
-          <Border Grid.Column="0" Style="{StaticResource CardLeft}" Margin="0,0,16,0" Padding="0,0,10,0">
+          <Border Grid.Column="0" Style="{StaticResource Card}">
             <DockPanel>
               <TextBlock DockPanel.Dock="Top" x:Name="TxtResultCount" Text="Results"
                          Style="{StaticResource Heading}" Margin="0,0,0,6"/>
@@ -602,7 +633,7 @@ $xaml = @'
           </Border>
 
           <!-- detail -->
-          <Border Grid.Column="1" Style="{StaticResource Card}">
+          <Border Grid.Column="2" Style="{StaticResource Card}">
             <Grid x:Name="DetailGrid" Visibility="Hidden">
               <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
@@ -629,8 +660,12 @@ $xaml = @'
                   <TextBlock x:Name="ChipPwdText"/>
                 </Border>
               </WrapPanel>
-              <TextBlock Grid.Row="2" x:Name="TxtMeta" Foreground="{StaticResource Dim}"
-                         FontSize="12" Margin="0,6,0,0" TextWrapping="Wrap"/>
+              <StackPanel Grid.Row="2" Margin="0,6,0,0">
+                <TextBlock x:Name="TxtMeta" Foreground="{StaticResource Dim}" FontSize="12" TextWrapping="Wrap"/>
+                <!-- on its own line, and wrapping, so a long path is never cut short -->
+                <TextBlock x:Name="TxtOu" Foreground="{StaticResource Dim}" FontSize="12" TextWrapping="Wrap"
+                           Margin="0,2,0,0"/>
+              </StackPanel>
 
               <WrapPanel Grid.Row="3" Margin="0,12,0,0">
                 <Button x:Name="BtnUnlock"  Style="{StaticResource BtnSuccess}" Content="Unlock Account" Margin="0,0,8,6"/>
@@ -714,12 +749,14 @@ $xaml = @'
 
         <Grid Grid.Row="1">
           <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="350"/>
-            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="350" MinWidth="200"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*" MinWidth="320"/>
           </Grid.ColumnDefinitions>
+          <GridSplitter x:Name="SplitGroups" Grid.Column="1" Style="{StaticResource PaneSplitter}" Margin="6,0"/>
 
           <!-- group results (multi-select) -->
-          <Border Grid.Column="0" Style="{StaticResource CardLeft}" Margin="0,0,16,0" Padding="0,0,10,0">
+          <Border Grid.Column="0" Style="{StaticResource Card}">
             <DockPanel>
               <TextBlock DockPanel.Dock="Top" x:Name="TxtGroupCount" Text="Results  (Ctrl/Shift-click to multi-select)"
                          Style="{StaticResource Heading}" Margin="0,0,0,6" TextWrapping="Wrap"/>
@@ -766,7 +803,7 @@ $xaml = @'
           </Border>
 
           <!-- group detail -->
-          <Border Grid.Column="1" Style="{StaticResource Card}">
+          <Border Grid.Column="2" Style="{StaticResource Card}">
             <Grid x:Name="GroupDetail" Visibility="Hidden">
               <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
@@ -1013,7 +1050,7 @@ $xaml = @'
       <TextBlock x:Name="TxtStatus" Text="Ready." Foreground="{StaticResource Yellow}"
                  TextTrimming="CharacterEllipsis"/>
       <TextBlock Foreground="{StaticResource Dim}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"
-                 Text="enter search    ctrl / shift-click select several    double-click add to a list, or edit an attribute"/>
+                 Text="enter search    ctrl / shift-click select several    double-click add to a list, or edit an attribute    drag a divider to resize"/>
     </StackPanel>
   </Grid>
 </Window>
@@ -1255,6 +1292,41 @@ function Get-Prop {  # first value of an LDAP property from a SearchResult, or $
 
 function Get-UserEntry { param([string]$Dn) New-DirEntry $Dn }
 
+# ------------------------------------------------------ distinguished names --
+# A distinguished name is a list of parts separated by commas, but a comma that
+# belongs to a name is written "\," - as in CN=Rivera\, Jordan,OU=Staff,DC=... -
+# so it cannot simply be split on commas.
+function Split-Dn {
+    param([string]$Dn)
+    $parts = New-Object System.Collections.Generic.List[string]
+    $part = New-Object System.Text.StringBuilder
+    $escaped = $false
+    foreach ($ch in $Dn.ToCharArray()) {
+        if ($escaped)        { [void]$part.Append($ch); $escaped = $false }
+        elseif ($ch -eq '\') { [void]$part.Append($ch); $escaped = $true }
+        elseif ($ch -eq ',') { $parts.Add($part.ToString()); $part.Length = 0 }
+        else                 { [void]$part.Append($ch) }
+    }
+    if ($part.Length) { $parts.Add($part.ToString()) }
+    , $parts.ToArray()
+}
+
+function Get-DnParent {
+    # Where the object lives: everything after its own name.
+    param([string]$Dn)
+    $parts = Split-Dn $Dn
+    if ($parts.Count -le 1) { return '' }
+    $parts[1..($parts.Count - 1)] -join ','
+}
+
+function Get-DnName {
+    # The object's own name as a person reads it: CN=Rivera\, Jordan  ->  Rivera, Jordan
+    param([string]$Dn)
+    $parts = Split-Dn $Dn
+    if ($parts.Count -eq 0) { return '' }
+    ($parts[0] -replace '^[^=]+=', '') -replace '\\(.)', '$1'
+}
+
 # --------------------------------------------------------------- load user --
 function Load-User {
     param([string]$Sam)
@@ -1319,7 +1391,8 @@ function Load-User {
         $pwdSet    = Format-LdapValue 'pwdlastset' (Get-Prop $r 'pwdlastset')
         if (-not $lastLogon) { $lastLogon = 'never' }
         $bad = Get-Prop $r 'badpwdcount'; if ($null -eq $bad) { $bad = 0 }
-        $ui.TxtMeta.Text = "Last logon: $lastLogon     Password set: $pwdSet     Bad pwd count: $bad     OU: $(($dn -split ',',2)[1])"
+        $ui.TxtMeta.Text = "Last logon: $lastLogon     Password set: $pwdSet     Bad pwd count: $bad"
+        $ui.TxtOu.Text = "OU: $(Get-DnParent $dn)"
 
         # attributes table: every attribute this object may have, the way the
         # Attribute Editor in AD Users and Computers lists them. Ones with no
@@ -1355,7 +1428,7 @@ function Load-User {
         $groups = @()
         if ($r.Properties.Contains('memberof')) {
             $groups = @($r.Properties['memberof'] | ForEach-Object {
-                [pscustomobject]@{ Name = (("$_" -split ',',2)[0] -replace '^CN='); Dn = "$_" }
+                [pscustomobject]@{ Name = (Get-DnName "$_"); Dn = "$_" }
             } | Sort-Object Name)
         }
         $ui.LbGroups.ItemsSource = $groups
