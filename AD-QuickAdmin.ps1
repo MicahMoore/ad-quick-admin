@@ -709,13 +709,13 @@ $xaml = @'
 
               <WrapPanel Grid.Row="1" Margin="0,10,0,0">
                 <Border x:Name="ChipEnabled" Padding="8,2" Margin="0,0,8,4">
-                  <TextBlock x:Name="ChipEnabledText"/>
+                  <TextBlock x:Name="ChipEnabledText" TextWrapping="Wrap"/>
                 </Border>
                 <Border x:Name="ChipLocked" Padding="8,2" Margin="0,0,8,4">
-                  <TextBlock x:Name="ChipLockedText"/>
+                  <TextBlock x:Name="ChipLockedText" TextWrapping="Wrap"/>
                 </Border>
                 <Border x:Name="ChipPwd" Padding="8,2" Margin="0,0,8,4">
-                  <TextBlock x:Name="ChipPwdText"/>
+                  <TextBlock x:Name="ChipPwdText" TextWrapping="Wrap"/>
                 </Border>
               </WrapPanel>
               <StackPanel Grid.Row="2" Margin="0,6,0,0">
@@ -855,13 +855,13 @@ $xaml = @'
 
               <WrapPanel Grid.Row="1" Margin="0,10,0,0">
                 <Border x:Name="ChipCompEnabled" Padding="8,2" Margin="0,0,8,4">
-                  <TextBlock x:Name="ChipCompEnabledText"/>
+                  <TextBlock x:Name="ChipCompEnabledText" TextWrapping="Wrap"/>
                 </Border>
                 <Border x:Name="ChipCompSeen" Padding="8,2" Margin="0,0,8,4">
-                  <TextBlock x:Name="ChipCompSeenText"/>
+                  <TextBlock x:Name="ChipCompSeenText" TextWrapping="Wrap"/>
                 </Border>
                 <Border x:Name="ChipCompOs" Padding="8,2" Margin="0,0,8,4">
-                  <TextBlock x:Name="ChipCompOsText"/>
+                  <TextBlock x:Name="ChipCompOsText" TextWrapping="Wrap"/>
                 </Border>
               </WrapPanel>
               <StackPanel Grid.Row="2" Margin="0,6,0,0">

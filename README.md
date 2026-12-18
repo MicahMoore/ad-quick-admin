@@ -6,7 +6,7 @@ A standalone PowerShell window for everyday Active Directory admin work, with a 
 
 ![User Lookup](docs/users.png)
 
-*The pictures on this page are mock-ups drawn from the app's layout and colours, with made-up data. They are not screenshots of it running.*
+*The pictures on this page are of the real window, taken on Windows by the test suite, which shows it made-up data in place of a directory.*
 
 ## What it does
 
@@ -21,8 +21,9 @@ A standalone PowerShell window for everyday Active Directory admin work, with a 
 
 | | |
 | --- | --- |
+| ![Computer Lookup](docs/computers.png) | ![Group Lookup](docs/groups.png) |
 | ![Editing an attribute](docs/attribute-editor.png) | ![Choosing a domain controller](docs/dc-picker.png) |
-| ![Group Lookup](docs/groups.png) | ![Port Test](docs/port-test.png) |
+| ![Port Test](docs/port-test.png) | ![Network Adapters](docs/network-adapters.png) |
 
 ## Get it
 
@@ -176,7 +177,15 @@ The tests need no framework and never touch a real directory. They start the app
 | `build/Build-Release.ps1` | builds the release zip and its notes into `dist/` |
 | `.github/workflows/` | CI and the release workflow |
 
-**CI.** Every push to `main` and every pull request runs the tests on Windows, with Windows PowerShell 5.1 and with PowerShell 7.
+To see the window as Windows draws it, without a directory:
+
+```powershell
+.\tests\Run-Tests.ps1 -Screenshots .\shots
+```
+
+That also shows the window in a handful of states, with the same stand-in data, and saves a picture of each. The pictures on this page were made this way.
+
+**CI.** Every push to `main` and every pull request runs the tests on Windows, with Windows PowerShell 5.1 and with PowerShell 7, and keeps the pictures with the run (the `screenshots` artifact).
 
 **Releasing.** To cut a release:
 
@@ -193,6 +202,7 @@ The release workflow first checks that the version is new, then runs the tests, 
 ## Status
 
 - The tests build the real window on Windows and exercise every feature against stand-ins for the directory. That checks the app's own logic and layout; it does not check behaviour against a real Active Directory.
+- The button that opens Network Connections is tested up to the point of asking Windows to start it; what Windows then does with the administrator prompt is not something the tests can see.
 - Try changes on a test account first.
 
 ## License
