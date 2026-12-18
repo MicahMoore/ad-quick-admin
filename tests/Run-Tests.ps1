@@ -376,6 +376,7 @@ $FakeSetup = {
         if ($script:Fake.StartError) { throw $script:Fake.StartError }
     }
     function Start-AdminProcess { param([string]$File, [string]$Arguments) throw 'A test tried to start something with administrator rights.' }
+    function Get-PinFile { $script:Fake.PinFile }
     function Get-AppUser { $script:Fake.AppUser }
     function Get-DesktopUser { $script:Fake.DesktopUser }
     function Get-LocalAdapters { if ($null -ne $script:Fake.Adapters) { $script:Fake.Adapters } else { Get-NetAdapterRows } }
@@ -389,7 +390,9 @@ $FakeSetup = {
 
 $userDn = 'CN=Jordan Rivera,OU=Staff,DC=example,DC=com'
 function Reset-Fake {
+    if ($script:Fake -and $script:Fake.PinFile) { Remove-Item -LiteralPath $script:Fake.PinFile -ErrorAction SilentlyContinue }
     $script:Fake = @{
+        PinFile = (Join-Path ([System.IO.Path]::GetTempPath()) ('adqa-pins-' + [guid]::NewGuid().ToString('N') + '.json'))
         Dcs = @{ 'dc01.example.com' = 'HQ'; 'dc02.example.com' = 'HQ'; 'dc03.example.com' = 'Branch' }
         AutoDc = 'dc02.example.com'; Down = @()
         Entries = @{}; Rules = (New-Object System.Collections.ArrayList); Searches = (New-Object System.Collections.ArrayList)
@@ -1302,14 +1305,14 @@ AppTest 'selecting a container lists the users, computers and groups in it' {
     Show-OuContents (Node 'Staff')
     Equal $ui.TxtOuName.Text 'Staff'
     Equal $ui.TxtOuDn.Text 'DN: OU=Staff,DC=example,DC=com'
-    Equal ((Rows $ui.DgOu | ForEach-Object { "$($_.Name) [$($_.Type)] $($_.Account)" }) -join ' / ') 'Dana Whitfield [user, disabled] dwhitfield / Jordan Rivera [user] jrivera / Northside Electric [contact] '
-    Equal $ui.TxtOuCount.Text '3 object(s)'
-    Equal $ui.TxtStatus.Text '3 object(s) in Staff.'
+    Equal ((Rows $ui.DgOu | ForEach-Object { "$($_.Name) [$($_.Type)] $($_.Account)" }) -join ' / ') 'Field Staff [OU]  / Dana Whitfield [user, disabled] dwhitfield / Jordan Rivera [user] jrivera / Northside Electric [contact] ' 'sub-containers first, then the objects'
+    Equal $ui.TxtOuCount.Text '4 item(s)'
+    Equal $ui.TxtStatus.Text '1 container(s) and 3 object(s) in Staff.'
     Equal (LastSearch).Scope 'OneLevel'
     Equal (LastSearch).Base 'OU=Staff,DC=example,DC=com'
     $ui.TxtOuFilter.Text = 'disabled'
     Equal ((Rows $ui.DgOu | ForEach-Object { $_.Name }) -join ', ') 'Dana Whitfield' 'the filter looks at the type too'
-    Equal $ui.TxtOuCount.Text '1 of 3 object(s)'
+    Equal $ui.TxtOuCount.Text '1 of 4 item(s)'
     $ui.TxtOuFilter.Text = 'coordinator'
     Equal ((Rows $ui.DgOu | ForEach-Object { $_.Name }) -join ', ') 'Jordan Rivera' 'and at the description'
 
@@ -1318,7 +1321,7 @@ AppTest 'selecting a container lists the users, computers and groups in it' {
     Equal ((Rows $ui.DgOu | ForEach-Object { "$($_.Name) [$($_.Type)]" }) -join ', ') 'WS-0142 [computer]'
     Show-OuContents (Node 'Users')
     Equal (Rows $ui.DgOu).Count 0
-    Equal $ui.TxtStatus.Text '0 object(s) in Users.'
+    Equal $ui.TxtStatus.Text '0 container(s) and 0 object(s) in Users.'
 }
 AppTest 'an object opens on the page for its kind' {
     Add-Tree
@@ -1336,7 +1339,7 @@ AppTest 'an object opens on the page for its kind' {
     Equal ('' + $ui.PanelUsers.Visibility) 'Visible' 'and nothing else changes'
 
     Show-OuContents (Node 'Workstations')
-    Open-DirectoryObject (Rows $ui.DgOu)[0]
+    Open-DirectoryObject (Rows $ui.DgOu | Where-Object { $_.Kind -eq 'computer' })
     Equal ('' + $ui.PanelComputers.Visibility) 'Visible'
     Equal $ui.TxtCompName.Text 'WS-0142'
 
@@ -1347,6 +1350,87 @@ AppTest 'an object opens on the page for its kind' {
     Equal $ui.TxtMemberCount.Text '2 member(s)'
     Equal ('' + $ui.PanelTree.Visibility) 'Collapsed'
     Equal (($ui.TvOus.Items[0].Items | ForEach-Object { $_.Header }) -join ', ') 'Computers, Groups, Staff, Users, Workstations' 'the tree is still there to come back to'
+}
+AppTest 'a sub-container opens from the list, and Up goes back' {
+    Add-Tree
+    $ui.NavTree.IsChecked = $true
+    $staff = Node 'Staff'
+    True (-not $ui.BtnOuUp.IsEnabled) 'nowhere to go up to before anything is open'
+    Show-OuContents $staff
+    $row = Rows $ui.DgOu | Where-Object { $_.Kind -eq 'container' }
+    Equal "$($row.Name) <$($row.Dn)>" 'Field Staff <OU=Field Staff,OU=Staff,DC=example,DC=com>'
+    Open-DirectoryObject $row
+    Equal ('' + $ui.PanelTree.Visibility) 'Visible' 'going into a container stays on this page'
+    Equal $ui.TxtOuName.Text 'Field Staff'
+    Equal $ui.TxtOuDn.Text 'DN: OU=Field Staff,OU=Staff,DC=example,DC=com'
+    Equal $ui.TxtStatus.Text '0 container(s) and 0 object(s) in Field Staff.'
+    True $staff.IsExpanded 'the tree opens to show where that is'
+    True $staff.Items[0].IsSelected 'and marks it'
+    True $ui.BtnOuUp.IsEnabled 'Up is offered'
+    Click $ui.BtnOuUp
+    Equal $ui.TxtOuName.Text 'Staff'
+    Click $ui.BtnOuUp
+    Equal $ui.TxtOuName.Text 'example.com' 'up again reaches the domain'
+    Equal ((Rows $ui.DgOu | ForEach-Object { "$($_.Name) [$($_.Type)]" }) -join ', ') 'Computers [container], Groups [OU], Staff [OU], Users [container], Workstations [OU]' 'which lists its containers'
+    True (-not $ui.BtnOuUp.IsEnabled) 'and there is nothing above the domain'
+}
+AppTest 'containers can be pinned, and the pins are remembered' {
+    Add-Tree
+    $ui.NavTree.IsChecked = $true
+    Equal ('' + $ui.PinArea.Visibility) 'Collapsed' 'no Pinned heading while nothing is pinned'
+    True (-not $ui.BtnOuPin.IsEnabled) 'nothing to pin until a container is open'
+    Show-OuContents (Node 'Workstations')
+    Equal $ui.BtnOuPin.Content 'Pin'
+    Click $ui.BtnOuPin
+    Equal ('' + $ui.PinArea.Visibility) 'Visible'
+    Equal $ui.BtnOuPin.Content 'Unpin'
+    Equal $ui.TxtStatus.Text 'Workstations pinned. It stays at the top of the left pane.'
+    $staff = Node 'Staff'
+    Show-OuContents $staff
+    Equal $ui.BtnOuPin.Content 'Pin' 'the button follows the container that is open'
+    Open-DirectoryObject (Rows $ui.DgOu | Where-Object { $_.Kind -eq 'container' })
+    Click $ui.BtnOuPin
+    Equal ((@($ui.LbPins.ItemsSource) | ForEach-Object { "$($_.Name) in $($_.Where)" }) -join ', ') 'Workstations in example, Field Staff in Staff'
+    Equal $ui.LbPins.SelectedIndex 1 'the pin that is open is marked'
+
+    # what was written, and that another domain's pins in the same file are left alone
+    $saved = @((ConvertFrom-Json ([System.IO.File]::ReadAllText($script:Fake.PinFile))) | ForEach-Object { $_ })
+    Equal (($saved | ForEach-Object { "$($_.Domain): $($_.Dn)" }) -join ' | ') 'example.com: OU=Workstations,DC=example,DC=com | example.com: OU=Field Staff,OU=Staff,DC=example,DC=com'
+    $other = [pscustomobject]@{ Domain = 'lab.example.net'; Name = 'Servers'; Dn = 'OU=Servers,DC=lab,DC=example,DC=net' }
+    [System.IO.File]::WriteAllText($script:Fake.PinFile, (ConvertTo-Json -InputObject @(@($other) + $saved) -Depth 3))
+
+    # a fresh start: the tree is read again, the pins come back from the file
+    Click $ui.BtnTreeReload
+    Equal ((@($ui.LbPins.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Workstations, Field Staff' 'only this domain''s pins are shown'
+    Equal $ui.LbPins.SelectedIndex -1
+    $ui.LbPins.SelectedIndex = 1                       # clicking a pin goes there
+    Equal $ui.TxtOuName.Text 'Field Staff'
+    Equal $ui.TxtOuDn.Text 'DN: OU=Field Staff,OU=Staff,DC=example,DC=com'
+    True (Node 'Staff').IsExpanded 'the tree is opened down to it'
+    Equal $ui.BtnOuPin.Content 'Unpin'
+    Click $ui.BtnOuPin
+    Equal ((@($ui.LbPins.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Workstations'
+    Equal $ui.TxtStatus.Text 'Field Staff unpinned.'
+    Remove-Pin (@($ui.LbPins.ItemsSource))[0]          # what the Delete key does
+    Equal ('' + $ui.PinArea.Visibility) 'Collapsed' 'the heading goes when the last pin does'
+    $left = @((ConvertFrom-Json ([System.IO.File]::ReadAllText($script:Fake.PinFile))) | ForEach-Object { $_ })
+    Equal (($left | ForEach-Object { $_.Domain }) -join ', ') 'lab.example.net' 'the other domain''s pin is still in the file'
+}
+AppTest 'a pin the tree cannot reach still opens, and a broken pin file is ignored' {
+    Add-Tree
+    [System.IO.File]::WriteAllText($script:Fake.PinFile, '[{"Domain":"example.com","Name":"Lab PCs","Dn":"OU=Lab PCs,OU=Hidden,DC=example,DC=com"}]')
+    Rule 'objectCategory=person\)\(objectCategory=computer\)\(objectCategory=group' (New-Result @{ name = 'LAB-01'; sAMAccountName = 'LAB-01$'; objectClass = @('top', 'person', 'user', 'computer'); userAccountControl = 4096; distinguishedName = 'CN=LAB-01,OU=Lab PCs,OU=Hidden,DC=example,DC=com' }) '^OU=Lab PCs,OU=Hidden,DC=example,DC=com$'
+    $ui.NavTree.IsChecked = $true
+    Equal ((@($ui.LbPins.ItemsSource) | ForEach-Object { "$($_.Name) in $($_.Where)" }) -join ', ') 'Lab PCs in Hidden'
+    $ui.LbPins.SelectedIndex = 0
+    Equal $ui.TxtOuName.Text 'Lab PCs' 'its contents are listed even though the tree has no Hidden to open'
+    Equal ((Rows $ui.DgOu | ForEach-Object { $_.Name }) -join ', ') 'LAB-01'
+    True (-not $ui.BtnOuUp.IsEnabled) 'with no place in the tree there is no Up'
+
+    [System.IO.File]::WriteAllText($script:Fake.PinFile, 'not json at all {')
+    Click $ui.BtnTreeReload
+    Equal ('' + $ui.PinArea.Visibility) 'Collapsed' 'a file that cannot be read means no pins, not an error'
+    Equal $ui.TxtStatus.Text '5 container(s) under example.com.'
 }
 AppTest 'Reload reads the tree afresh' {
     Add-Tree
@@ -1652,18 +1736,31 @@ if ($Screenshots) {
     }
     Shot 'browse-ous' {
         Add-Tree
+        [System.IO.File]::WriteAllText($script:Fake.PinFile, '[{"Domain":"example.com","Name":"Workstations","Dn":"OU=Workstations,DC=example,DC=com"},{"Domain":"example.com","Name":"Field Staff","Dn":"OU=Field Staff,OU=Staff,DC=example,DC=com"}]')
         $ui.NavTree.IsChecked = $true
-        $Window.Dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [action] { })
+        $idle = { $Window.Dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [action] { }) }
+        & $idle
         # drawn for real: opening and selecting happen the way clicks make them happen
         $staff = Node 'Staff'
         $staff.IsExpanded = $true
         Equal (($staff.Items | ForEach-Object { $_.Header }) -join ', ') 'Field Staff' 'opening a container reads what is inside it'
         $staff.IsSelected = $true
-        $Window.Dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [action] { })
+        & $idle
         Equal $ui.TxtOuName.Text 'Staff' 'selecting a container lists its contents'
-        Equal (Rows $ui.DgOu).Count 3
-        $ui.DgOu.SelectedIndex = 1
-        True $ui.BtnOuOpen.IsEnabled 'selecting an object offers Open'
+        Equal (Rows $ui.DgOu).Count 4
+        $before = $script:Fake.Searches.Count
+        $ui.DgOu.SelectedIndex = 0
+        True $ui.BtnOuOpen.IsEnabled 'selecting a row offers Open'
+        Click $ui.BtnOuOpen                               # a sub-container: go into it
+        & $idle
+        Equal $ui.TxtOuName.Text 'Field Staff' 'Open on a sub-container goes into it'
+        Equal $ui.LbPins.SelectedIndex 1 'and its pin is marked'
+        Equal ($script:Fake.Searches.Count - $before) 2 'read once, not again when the tree selection follows'
+        Click $ui.BtnOuUp
+        & $idle
+        Equal $ui.TxtOuName.Text 'Staff'
+        True $staff.IsSelected 'the tree follows Up'
+        $ui.DgOu.SelectedIndex = 2
     }
     Shot 'port-test' {
         $ui.NavPorts.IsChecked = $true

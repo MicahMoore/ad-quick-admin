@@ -14,7 +14,7 @@ A standalone PowerShell window for everyday Active Directory admin work, with a 
 - **Computer Lookup** - search by name, DNS name or description; see whether the computer account is enabled, its operating system, and roughly when it last logged on to the domain; enable or disable it; send it to Port Test. The Groups tab lists its groups, takes it out of them, and adds it to others.
 - **Attribute editor** - on users and computers alike: lists every attribute an account can have (tick "Show unset too" for the empty ones), marks the ones you are not allowed to change, and lets you edit the rest. It asks before writing.
 - **Group Lookup** - search that matches words anywhere in a group's name; view and export members; collect groups from several searches and export one de-duplicated member list; add several people or computers to a group at once; remove members.
-- **Browse OUs** - the directory's containers as a tree, the way AD Users and Computers shows them, with the users, computers and groups of the selected one beside it. Opening one of those takes you to its page.
+- **Browse OUs** - the directory's containers as a tree, the way AD Users and Computers shows them, with the sub-containers, users, computers and groups of the selected one beside it. Drill down from either side, open an object on its own page, and pin the containers you use most.
 - **Domain controller** - the title line shows which DC is answering and follows it if Windows switches to another. "change" lists every DC in the domain so you can pick one.
 - **Port Test** - checks which TCP ports answer on one or more computers, all at once, like `Test-NetConnection` for a list.
 - **Network Adapters** - shows how this computer's adapters are set up, and changes them with administrator rights: DHCP or a fixed address, mask, gateway and DNS servers, and switching an adapter off and on.
@@ -136,36 +136,15 @@ The Groups tab on User Lookup and on Computer Lookup lists the groups the accoun
 
 ### Browse OUs
 
-The tree starts at the domain. Press **+** to open a container; what is inside is read from the directory at that moment. Selecting a container lists the users, computers, groups and contacts directly in it, with disabled accounts marked. The filter box narrows that list by name, account, description or type.
+The tree on the left starts at the domain. Press **+** to open a container; what is inside is read from the directory at that moment.
 
-Double-click a user, computer or group (or select it and press **Open**) to go to its page with it loaded. Containers that AD Users and Computers hides unless "Advanced Features" is on are hidden here too. The page is for finding things; it does not move or create objects.
+Selecting a container lists what is directly in it on the right: its sub-containers first, then its users, computers, groups and contacts, with disabled accounts marked. The filter box narrows that list by name, account, description or type.
 
-### Editing attributes
+- Double-click a **sub-container** (or select it and press **Open**) to go into it. The tree on the left follows. **Up** goes back to the container above.
+- Double-click a **user, computer or group** to go to its page with it loaded.
+- **Pin** keeps the container that is showing at the top of the left pane, under *Pinned*, for one-click access. Press **Unpin** to take it off again, or select it under Pinned and press Delete. Pins are remembered between sessions, per domain, in `%APPDATA%\AD-QuickAdmin\pinned-ous.json`.
 
-| Kind of attribute | Editable |
-| --- | --- |
-| Text (title, department, description, mail ...) | Yes |
-| Links to other objects, such as manager | Yes, as a distinguished name |
-| TRUE / FALSE | Yes |
-| Whole numbers, such as userAccountControl | Yes |
-| Large numbers, such as accountExpires | Yes; for date-type ones you can type a date |
-| Date-and-time attributes | No, view only |
-| Binary data (photos, certificates, SIDs) | No, view only |
-
-Attributes that hold several values take one per line. "Clear Value" removes the value entirely.
-
-### Port Test
-
-Type host names or IP addresses and ports, separated by commas or spaces; `3268-3269` is a range. The AD, Web and Remote access buttons fill in common sets. Each result is one of:
-
-| Result | Meaning |
-| --- | --- |
-| open | something accepted the connection |
-| closed | the computer answered and refused |
-| no answer | nothing came back within three seconds: a firewall dropped it, or nothing is at that address |
-| name not found | the host name could not be looked up |
-
-It is a spot check, limited to 256 host-and-port pairs at a time, and it only tests TCP.
+Containers that AD Users and Computers hides unless "Advanced Features" is on are hidden here too. The page is for finding things; it does not move or create objects.
 
 ### Network Adapters
 

@@ -146,6 +146,12 @@ function Get-DisabledAdapters {
     } catch { @() }
 }
 
+function Get-PinFile {
+    # Where the pinned OUs are remembered between sessions: a small file in the
+    # user's own settings folder.
+    Join-Path $env:APPDATA 'AD-QuickAdmin\pinned-ous.json'
+}
+
 function Get-LocalAdapters { Get-NetAdapterRows }      # this computer's adapters (see Get-NetAdapterRows)
 
 function Invoke-Netsh {
@@ -1303,6 +1309,28 @@ $xaml = @'
             <TextBlock DockPanel.Dock="Left" Text="Organizational units" Style="{StaticResource Heading}"
                        VerticalAlignment="Center"/>
           </DockPanel>
+          <!-- pinned containers: only there once something is pinned -->
+          <StackPanel x:Name="PinArea" DockPanel.Dock="Top" Margin="0,2,0,8" Visibility="Collapsed">
+            <DockPanel Margin="0,0,0,2">
+              <Border DockPanel.Dock="Left" Width="12" Height="1" Background="{StaticResource Dim}"
+                      VerticalAlignment="Center"/>
+              <TextBlock DockPanel.Dock="Left" Text="Pinned" Foreground="{StaticResource Dim}" Margin="8,0,8,0"/>
+              <Border Height="1" Background="{StaticResource Dim}" VerticalAlignment="Center"/>
+            </DockPanel>
+            <ListBox x:Name="LbPins" MaxHeight="150" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     HorizontalContentAlignment="Stretch" ItemContainerStyle="{StaticResource ListRow}">
+              <ListBox.ItemTemplate>
+                <DataTemplate>
+                  <DockPanel ToolTip="{Binding Dn}">
+                    <TextBlock DockPanel.Dock="Right" Text="{Binding Where}" Foreground="#6F7787" Margin="10,0,0,0"
+                               TextTrimming="CharacterEllipsis" MaxWidth="120"/>
+                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                  </DockPanel>
+                </DataTemplate>
+              </ListBox.ItemTemplate>
+            </ListBox>
+            <Border Height="1" Background="{StaticResource Rule}" Margin="0,8,0,0"/>
+          </StackPanel>
           <TreeView x:Name="TvOus" ScrollViewer.HorizontalScrollBarVisibility="Auto"/>
         </DockPanel>
 
@@ -1313,8 +1341,14 @@ $xaml = @'
             <RowDefinition Height="*"/>
           </Grid.RowDefinitions>
           <StackPanel Grid.Row="0">
-            <TextBlock x:Name="TxtOuName" Text="Select a container on the left." FontSize="15" FontWeight="Bold"
-                       TextWrapping="Wrap"/>
+            <DockPanel>
+              <Button x:Name="BtnOuPin" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Content="Pin"
+                      Padding="10,2" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Top" IsEnabled="False"/>
+              <Button x:Name="BtnOuUp" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Content="Up"
+                      Padding="10,2" FontSize="12" Margin="8,0,0,0" VerticalAlignment="Top" IsEnabled="False"/>
+              <TextBlock x:Name="TxtOuName" Text="Select a container on the left." FontSize="15" FontWeight="Bold"
+                         TextWrapping="Wrap"/>
+            </DockPanel>
             <TextBlock x:Name="TxtOuDn" Text="" Foreground="{StaticResource Dim}" FontSize="12" TextWrapping="Wrap"
                        Margin="0,2,0,0"/>
           </StackPanel>
@@ -3271,11 +3305,17 @@ $ui.NetEditor.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Escape') { Close-NetEd
 
 # ------------------------------------------------------------ browse the OUs --
 # The directory's containers as a tree, the way AD Users and Computers shows
-# them, with the users, computers and groups of the selected one beside it.
-# A container's contents are read when it is first opened, not before.
+# them. Selecting one lists what is directly inside it: its sub-containers
+# first, then its users, computers, groups and contacts. A sub-container can
+# be opened from that list as well, so the directory can be walked from either
+# side. A container's contents are read when it is first opened, not before.
 
 $script:OuRows = @()
+$script:OuNode = $null                # the container whose contents are showing
 $script:OuLoading = 'loading...'      # stands in for a container's contents until it is opened
+$script:OuAbout = @{}                 # distinguished name -> description, for the containers seen so far
+$script:Pins = @()                    # this domain's pinned containers, as the list shows them
+$script:PinsAll = @()                 # every domain's, as the file holds them
 
 function New-OuNode {
     param([string]$Name, [string]$Dn)
@@ -3292,11 +3332,11 @@ function Get-OuChildren {
     # view only" are left out, as AD Users and Computers does by default.
     param([string]$Dn)
     $s = New-Searcher -Filter '(&(|(objectClass=organizationalUnit)(objectClass=container)(objectClass=builtinDomain))(!(showInAdvancedViewOnly=TRUE)))' `
-         -Props @('name', 'distinguishedname') -Base $Dn -Scope OneLevel
+         -Props @('name', 'distinguishedname', 'description') -Base $Dn -Scope OneLevel
     $s.SizeLimit = 0
     $s.PageSize = 500
     @($s.FindAll() | ForEach-Object {
-        [pscustomobject]@{ Name = [string](Get-Prop $_ 'name'); Dn = [string](Get-Prop $_ 'distinguishedname') }
+        [pscustomobject]@{ Name = [string](Get-Prop $_ 'name'); Dn = [string](Get-Prop $_ 'distinguishedname'); Description = [string](Get-Prop $_ 'description') }
     } | Sort-Object Name)
 }
 
@@ -3308,7 +3348,10 @@ function Expand-OuNode {
     try {
         $children = @(Get-OuChildren ([string]$Node.Tag))
         $Node.Items.Clear()
-        foreach ($c in $children) { [void]$Node.Items.Add((New-OuNode $c.Name $c.Dn)) }
+        foreach ($c in $children) {
+            $script:OuAbout[$c.Dn] = $c.Description
+            [void]$Node.Items.Add((New-OuNode $c.Name $c.Dn))
+        }
     }
     catch { Set-Status "Could not read what is inside $($Node.Header): $($_.Exception.Message)" 'error' }
 }
@@ -3320,11 +3363,15 @@ function Initialize-OuTree {
     Expand-OuNode $root
     $root.IsExpanded = $true
     $script:OuRows = @()
+    $script:OuNode = $null
     $ui.TxtOuName.Text = 'Select a container on the left.'
     $ui.TxtOuDn.Text = ''
     $ui.TxtOuFilter.Text = ''
     Update-OuGrid
     $ui.TxtOuCount.Text = ''
+    $ui.BtnOuUp.IsEnabled = $false
+    Read-Pins
+    Update-PinList
     Set-Status "$($root.Items.Count) container(s) under $($script:DnsRoot)." 'ok'
 }
 
@@ -3344,58 +3391,204 @@ function Get-OuObjects {
         [pscustomobject]@{
             Name = [string](Get-Prop $_ 'name'); Type = $type; Kind = $kind
             Account = [string](Get-Prop $_ 'samaccountname'); Description = [string](Get-Prop $_ 'description')
-            Dn = [string](Get-Prop $_ 'distinguishedname')
+            Dn = [string](Get-Prop $_ 'distinguishedname'); Node = $null
         }
     } | Sort-Object Name)
 }
 
 function Update-OuGrid {
-    # Applies the filter box to the list of objects.
+    # Applies the filter box to the list.
     $f = $ui.TxtOuFilter.Text
     $shown = @($script:OuRows | Where-Object { -not $f -or $_.Name -like "*$f*" -or $_.Account -like "*$f*" -or $_.Description -like "*$f*" -or $_.Type -like "*$f*" })
     $ui.DgOu.ItemsSource = $shown
     $ui.BtnOuOpen.IsEnabled = $false
-    $count = "$(@($script:OuRows).Count) object(s)"
+    $count = "$(@($script:OuRows).Count) item(s)"
     if ($f) { $count = "$($shown.Count) of $count" }
     $ui.TxtOuCount.Text = $count
 }
 
 function Show-OuContents {
-    # Lists what is in the container that was selected in the tree.
+    # Lists what is directly inside a container: sub-containers, then objects.
     param($Node)
     if (-not ($Node -is [System.Windows.Controls.TreeViewItem])) { return }
     try {
         Set-Status "Reading $($Node.Header)..."
-        $script:OuRows = @(Get-OuObjects ([string]$Node.Tag))
+        Expand-OuNode $Node                         # its sub-containers, if they have not been read yet
+        $objects = @(Get-OuObjects ([string]$Node.Tag))
+        $boxes = @($Node.Items | Where-Object { $_ -is [System.Windows.Controls.TreeViewItem] } | ForEach-Object {
+            $dn = [string]$_.Tag
+            $type = 'container'; if ($dn -like 'OU=*') { $type = 'OU' }
+            [pscustomobject]@{
+                Name = [string]$_.Header; Type = $type; Kind = 'container'
+                Account = ''; Description = [string]$script:OuAbout[$dn]; Dn = $dn; Node = $_
+            }
+        })
+        $script:OuRows = @($boxes) + @($objects)
+        $script:OuNode = $Node
         $ui.TxtOuName.Text = [string]$Node.Header
         $ui.TxtOuDn.Text = "DN: $($Node.Tag)"
         $ui.TxtOuFilter.Text = ''
         Update-OuGrid
-        Set-Status "$(@($script:OuRows).Count) object(s) in $($Node.Header)." 'ok'
+        $ui.BtnOuUp.IsEnabled = ($Node.Parent -is [System.Windows.Controls.TreeViewItem])
+        Update-PinMark
+        Set-Status "$($boxes.Count) container(s) and $($objects.Count) object(s) in $($Node.Header)." 'ok'
     }
     catch { Set-Status "Could not read $($Node.Header): $($_.Exception.Message)" 'error' }
 }
 
+function Show-OuNode {
+    # Goes to a container: lists what is in it, and shows where it is in the tree.
+    param($Node)
+    if (-not ($Node -is [System.Windows.Controls.TreeViewItem])) { return }
+    for ($up = $Node.Parent; $up -is [System.Windows.Controls.TreeViewItem]; $up = $up.Parent) { $up.IsExpanded = $true }
+    Show-OuContents $Node
+    $Node.IsSelected = $true
+    try { $Node.BringIntoView() } catch { }
+}
+
+function Find-OuNode {
+    # The tree's node for a container, opening the tree down to it on the way.
+    # $null when the tree has no way there (a hidden parent, or another domain).
+    param([string]$Dn)
+    if ($ui.TvOus.Items.Count -eq 0) { return $null }
+    $root = $ui.TvOus.Items[0]
+    $chain = @()                                    # the containers from just under the domain down to this one
+    for ($d = $Dn; $d -and $d -ne [string]$root.Tag; $d = Get-DnParent $d) { $chain = @($d) + $chain }
+    if ($d -ne [string]$root.Tag) { return $null }
+    $node = $root
+    foreach ($step in $chain) {
+        Expand-OuNode $node
+        $next = $node.Items | Where-Object { ($_ -is [System.Windows.Controls.TreeViewItem]) -and ([string]$_.Tag -eq $step) } | Select-Object -First 1
+        if (-not $next) { return $null }
+        $node = $next
+    }
+    $node
+}
+
 function Open-DirectoryObject {
-    # Takes an object from the list to the page that works on its kind.
+    # Opens a row of the list: a sub-container is gone into, anything else is
+    # taken to the page that works on its kind.
     param($Row)
     if (-not $Row) { return }
     switch ($Row.Kind) {
-        'user'     { $ui.NavUsers.IsChecked = $true; $ui.ResetArea.Visibility = 'Collapsed'; Load-User $Row.Account }
-        'computer' { $ui.NavComputers.IsChecked = $true; Load-Computer $Row.Dn }
-        'group'    { $ui.NavGroups.IsChecked = $true; Load-Group ([pscustomobject]@{ Name = $Row.Name; Sam = $Row.Account; Desc = $Row.Description; Dn = $Row.Dn }) }
-        default    { Set-Status "$($Row.Name) is a $($Row.Kind); there is no page here for those." 'error' }
+        'container' { Show-OuNode $Row.Node }
+        'user'      { $ui.NavUsers.IsChecked = $true; $ui.ResetArea.Visibility = 'Collapsed'; Load-User $Row.Account }
+        'computer'  { $ui.NavComputers.IsChecked = $true; Load-Computer $Row.Dn }
+        'group'     { $ui.NavGroups.IsChecked = $true; Load-Group ([pscustomobject]@{ Name = $Row.Name; Sam = $Row.Account; Desc = $Row.Description; Dn = $Row.Dn }) }
+        default     { Set-Status "$($Row.Name) is a $($Row.Kind); there is no page here for those." 'error' }
+    }
+}
+
+# pinned containers: kept at the top of the left pane, and between sessions
+function Read-Pins {
+    $script:PinsAll = @()
+    try {
+        $file = Get-PinFile
+        if ($file -and (Test-Path -LiteralPath $file)) {
+            $data = ConvertFrom-Json ([System.IO.File]::ReadAllText($file))
+            $script:PinsAll = @($data | ForEach-Object { $_ } | Where-Object { $_.Dn -and $_.Domain } | ForEach-Object {
+                [pscustomobject]@{ Domain = [string]$_.Domain; Name = [string]$_.Name; Dn = [string]$_.Dn }
+            })
+        }
+    } catch { }      # an unreadable file is the same as no pins
+    $script:Pins = @($script:PinsAll | Where-Object { $_.Domain -eq $script:DnsRoot } | ForEach-Object {
+        [pscustomobject]@{ Name = $_.Name; Dn = $_.Dn; Where = (Get-DnName (Get-DnParent $_.Dn)) }
+    })
+}
+
+function Save-Pins {
+    # Writes this domain's pins back, leaving other domains' as they were. What
+    # went wrong, if anything, is left in $script:PinSaveError.
+    $others = @($script:PinsAll | Where-Object { $_.Domain -ne $script:DnsRoot })
+    $mine = @($script:Pins | ForEach-Object { [pscustomobject]@{ Domain = $script:DnsRoot; Name = $_.Name; Dn = $_.Dn } })
+    $script:PinsAll = @($others) + @($mine)
+    $script:PinSaveError = ''
+    try {
+        $file = Get-PinFile
+        $folder = Split-Path -Parent $file
+        if ($folder -and -not (Test-Path -LiteralPath $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+        [System.IO.File]::WriteAllText($file, (ConvertTo-Json -InputObject @($script:PinsAll) -Depth 3))
+    }
+    catch { $script:PinSaveError = $_.Exception.Message }
+}
+
+function Update-PinMark {
+    # Marks the pin that is open, and words the Pin button for the container showing.
+    $here = ''; if ($script:OuNode) { $here = [string]$script:OuNode.Tag }
+    $pin = $script:Pins | Where-Object { $_.Dn -eq $here } | Select-Object -First 1
+    $ui.LbPins.SelectedItem = $pin
+    $ui.BtnOuPin.IsEnabled = [bool]$script:OuNode
+    $ui.BtnOuPin.Content = if ($pin) { 'Unpin' } else { 'Pin' }
+}
+
+function Update-PinList {
+    # Shows the pins, and hides the whole area when there are none.
+    $ui.LbPins.ItemsSource = @($script:Pins)
+    $ui.PinArea.Visibility = if (@($script:Pins).Count) { 'Visible' } else { 'Collapsed' }
+    Update-PinMark
+}
+
+function Set-PinStatus {
+    # Reports a pin change, or why it could not be saved for next time.
+    param([string]$Done)
+    if ($script:PinSaveError) { Set-Status "Done for now, but it could not be saved for next time: $($script:PinSaveError)" 'error' }
+    else { Set-Status $Done 'ok' }
+}
+
+function Remove-Pin {
+    param($Pin)
+    if (-not $Pin) { return }
+    $script:Pins = @($script:Pins | Where-Object { $_.Dn -ne $Pin.Dn })
+    Save-Pins
+    Update-PinList
+    Set-PinStatus "$($Pin.Name) unpinned."
+}
+
+function Switch-OuPin {
+    # Pins the container that is showing, or unpins it if it is pinned already.
+    $node = $script:OuNode
+    if (-not $node) { return }
+    $dn = [string]$node.Tag
+    $pin = $script:Pins | Where-Object { $_.Dn -eq $dn } | Select-Object -First 1
+    if ($pin) { Remove-Pin $pin; return }
+    $script:Pins = @($script:Pins) + [pscustomobject]@{ Name = [string]$node.Header; Dn = $dn; Where = (Get-DnName (Get-DnParent $dn)) }
+    Save-Pins
+    Update-PinList
+    Set-PinStatus "$($node.Header) pinned. It stays at the top of the left pane."
+}
+
+function Open-Pin {
+    # Goes to a pinned container. If the tree has no way to it, its contents are
+    # still listed, just without a place in the tree.
+    param($Pin)
+    if (-not $Pin) { return }
+    $node = Find-OuNode $Pin.Dn
+    if (-not $node) { $node = New-OuNode $Pin.Name $Pin.Dn }
+    Show-OuNode $node
+    if (-not [object]::ReferenceEquals($script:OuNode, $node)) {
+        Set-Status "$($Pin.Name) could not be read. If it no longer exists, select it under Pinned and press Delete to unpin it." 'error'
     }
 }
 
 $ui.TvOus.AddHandler([System.Windows.Controls.TreeViewItem]::ExpandedEvent,
     [System.Windows.RoutedEventHandler]{ param($s, $e) Expand-OuNode $e.OriginalSource })
-$ui.TvOus.Add_SelectedItemChanged({ Show-OuContents $ui.TvOus.SelectedItem })
+$ui.TvOus.Add_SelectedItemChanged({
+    $node = $ui.TvOus.SelectedItem
+    if ($node -and -not [object]::ReferenceEquals($node, $script:OuNode)) { Show-OuContents $node }
+})
 $ui.TxtOuFilter.Add_TextChanged({ Update-OuGrid })
 $ui.DgOu.Add_SelectionChanged({ $ui.BtnOuOpen.IsEnabled = [bool]$ui.DgOu.SelectedItem })
 $ui.DgOu.Add_MouseDoubleClick({ Open-DirectoryObject $ui.DgOu.SelectedItem })
 $ui.BtnOuOpen.Add_Click({ Open-DirectoryObject $ui.DgOu.SelectedItem })
+$ui.BtnOuUp.Add_Click({ if ($script:OuNode) { Show-OuNode $script:OuNode.Parent } })
+$ui.BtnOuPin.Add_Click({ Switch-OuPin })
 $ui.BtnTreeReload.Add_Click({ Initialize-OuTree })
+$ui.LbPins.Add_SelectionChanged({
+    $pin = $ui.LbPins.SelectedItem
+    $here = ''; if ($script:OuNode) { $here = [string]$script:OuNode.Tag }
+    if ($pin -and $pin.Dn -ne $here) { Open-Pin $pin }
+})
+$ui.LbPins.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Delete') { Remove-Pin $ui.LbPins.SelectedItem } })
 
 # ----------------------------------------------------- password generator --
 function Update-GenPassword {
