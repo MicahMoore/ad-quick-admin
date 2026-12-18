@@ -9,6 +9,13 @@
 #
 # The first group of tests runs anywhere. The rest need Windows, because the
 # window itself does; on other systems they are reported as skipped.
+#
+#   .\tests\Run-Tests.ps1 -Screenshots .\shots
+#
+# also shows the window (still with stand-in data) in a handful of states and
+# saves a picture of each, drawn by Windows exactly as a person would see it.
+
+param([string]$Screenshots)
 
 $ErrorActionPreference = 'Stop'
 $app = Join-Path (Split-Path -Parent $PSScriptRoot) 'AD-QuickAdmin.ps1'
@@ -878,6 +885,88 @@ AppTest 'a real test against this machine: open, not open, and a name that does 
         Equal $rows[3].Result 'name not found'
         Equal $ui.TxtStatus.Text '1 of 4 open.'
     } finally { $listener.Stop() }
+}
+
+# ------------------------------------------------------------- screenshots --
+if ($Screenshots) {
+    Write-Host 'Screenshots (the real window, drawn by Windows, with stand-in data)'
+    if ($onWindows -and -not (Test-Path -LiteralPath $Screenshots)) { New-Item -ItemType Directory -Path $Screenshots -Force | Out-Null }
+
+    function Save-Screen([string]$Name) {
+        # let the window finish laying itself out and drawing
+        $Window.Dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [action] { })
+        $root = $Window.Content
+        $w = [int][Math]::Ceiling($root.ActualWidth); $h = [int][Math]::Ceiling($root.ActualHeight)
+        if ($w -lt 100 -or $h -lt 100) { throw "The window has no size to draw ($w x $h)." }
+        $bitmap = New-Object System.Windows.Media.Imaging.RenderTargetBitmap (($w * 2), ($h * 2), 192, 192, [System.Windows.Media.PixelFormats]::Pbgra32)
+        # the window's own background first, then everything in it
+        $back = New-Object System.Windows.Media.DrawingVisual
+        $pen = $back.RenderOpen()
+        $pen.DrawRectangle($Window.Background, $null, (New-Object System.Windows.Rect 0, 0, $w, $h))
+        $pen.Close()
+        $bitmap.Render($back)
+        $bitmap.Render($root)
+        $png = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+        $png.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bitmap))
+        $file = [System.IO.File]::Create((Join-Path $Screenshots "$Name.png"))
+        try { $png.Save($file) } finally { $file.Close() }
+    }
+
+    function Shot([string]$Name, [scriptblock]$Arrange, [int]$Width = 0) {
+        $script:ShotName = $Name; $script:ShotBody = $Arrange; $script:ShotWidth = $Width
+        Test "picture: $Name" -NeedsWindows {
+            Reset-Fake
+            # a name with a comma in it and a long path: the hard case for the DN line
+            Add-Jordan @{
+                distinguishedName = 'CN=Rivera\, Jordan,OU=Field Staff,OU=Users,OU=Boston Office,OU=Regions,DC=corp,DC=example,DC=com'
+                displayName = 'Rivera, Jordan'
+            }
+            Add-Groups
+            . $app -NoShow -TestSetup $FakeSetup
+            $ui.TxtWhoAmI.Text = 'Signed in as EXAMPLE\your.name'
+            if ($script:ShotWidth) { $Window.Width = $script:ShotWidth }
+            $Window.ShowActivated = $false
+            $Window.Show()
+            try { . $script:ShotBody; Save-Screen $script:ShotName }
+            finally { $Window.Close() }
+        }
+    }
+
+    Shot 'users' { Load-User 'jrivera' }
+    Shot 'users-narrow' { Load-User 'jrivera' } -Width 900
+    Shot 'attribute-editor' {
+        Load-User 'jrivera'
+        Tick $ui.ChkAttrAll $true
+        Show-AttrEditor (Attr 'title')
+        $ui.TxtAttrEditValue.Text = 'Senior Facilities Coordinator'
+    }
+    Shot 'dc-picker' {
+        Load-User 'jrivera'
+        Rule '8192' @((New-Result @{ dNSHostName = 'dc01.example.com' }), (New-Result @{ dNSHostName = 'dc02.example.com' }), (New-Result @{ dNSHostName = 'dc03.example.com' }))
+        Rule 'objectClass=server' @(
+            (New-Result @{ dNSHostName = 'dc01.example.com'; distinguishedName = 'CN=DC01,CN=Servers,CN=HQ,CN=Sites,CN=Configuration,DC=example,DC=com' }),
+            (New-Result @{ dNSHostName = 'dc02.example.com'; distinguishedName = 'CN=DC02,CN=Servers,CN=HQ,CN=Sites,CN=Configuration,DC=example,DC=com' }),
+            (New-Result @{ dNSHostName = 'dc03.example.com'; distinguishedName = 'CN=DC03,CN=Servers,CN=Branch,CN=Sites,CN=Configuration,DC=example,DC=com' })
+        ) 'CN=Sites'
+        Click $ui.BtnDcChange
+    }
+    Shot 'groups' {
+        $ui.NavGroups.IsChecked = $true
+        $ui.TxtGroupSearch.Text = 'management'; Click $ui.BtnGroupSearch; Click $ui.BtnAddToCombine
+        $ui.TxtGroupSearch.Text = 'west'; Click $ui.BtnGroupSearch; Click $ui.BtnAddToCombine
+    }
+    Shot 'port-test' {
+        $ui.NavPorts.IsChecked = $true
+        $ui.TxtPortHosts.Text = 'dc02.example.com, fileserver01, 10.20.0.15'
+        $ui.TxtPortPorts.Text = '389, 636, 445'
+        $row = { param($h, $a, $p, $r) [pscustomobject]@{ Host = $h; Address = $a; Port = $p; Result = $r } }
+        $ui.DgPorts.ItemsSource = @(
+            (& $row 'dc02.example.com' '10.20.0.11' 389 'open'), (& $row 'dc02.example.com' '10.20.0.11' 636 'open'), (& $row 'dc02.example.com' '10.20.0.11' 445 'open'),
+            (& $row 'fileserver01' '10.20.0.40' 389 'closed (it answered and refused)'), (& $row 'fileserver01' '10.20.0.40' 636 'closed (it answered and refused)'), (& $row 'fileserver01' '10.20.0.40' 445 'open'),
+            (& $row '10.20.0.15' '10.20.0.15' 389 'no answer (a firewall, or nothing there)'), (& $row '10.20.0.15' '10.20.0.15' 636 'no answer (a firewall, or nothing there)'), (& $row '10.20.0.15' '10.20.0.15' 445 'no answer (a firewall, or nothing there)')
+        )
+        Set-Status '4 of 9 open.' 'ok'
+    }
 }
 
 Write-Host ''

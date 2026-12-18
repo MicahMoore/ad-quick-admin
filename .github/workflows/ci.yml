@@ -33,3 +33,19 @@ jobs:
       # dialogs, then presses its buttons. Nothing touches a real directory.
       - name: Tests
         run: ./tests/Run-Tests.ps1
+
+      # Shows the real window, with the same stand-in data, and saves pictures of
+      # it as Windows draws it. They are kept with the run so a person can look.
+      # A runner that cannot show windows does not fail the build.
+      - name: Pictures of the real window
+        if: matrix.shell == 'pwsh'
+        continue-on-error: true
+        run: ./tests/Run-Tests.ps1 -Screenshots screenshots
+
+      - name: Keep the pictures
+        if: matrix.shell == 'pwsh'
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: screenshots
+          if-no-files-found: ignore

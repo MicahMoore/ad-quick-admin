@@ -5,3 +5,7 @@ dist/
 .DS_Store
 Thumbs.db
 *.bak
+
+# pictures saved by tests/Run-Tests.ps1 -Screenshots
+screenshots/
+shots/
