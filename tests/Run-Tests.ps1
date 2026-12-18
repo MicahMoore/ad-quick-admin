@@ -375,12 +375,12 @@ function Add-Jordan([hashtable]$With = @{}) {
     Rule '^\(objectClass=\*\)$' { New-Result $script:Fake.Jordan } 'CN=Jordan Rivera'
 }
 
-$compDn = 'CN=WS-0142,OU=Workstations,DC=example,DC=com'
+$pcDn = 'CN=WS-0142,OU=Workstations,DC=example,DC=com'
 $kioskDn = 'CN=Kiosk PCs,OU=Groups,DC=example,DC=com'
 function Add-Computer([hashtable]$With = @{}) {
     # A computer to work on: enabled, last logged on three days ago.
     $values = @{
-        distinguishedName = $compDn; name = 'WS-0142'; cn = 'WS-0142'; sAMAccountName = 'WS-0142$'
+        distinguishedName = $pcDn; name = 'WS-0142'; cn = 'WS-0142'; sAMAccountName = 'WS-0142$'
         dNSHostName = 'ws-0142.example.com'; operatingSystem = 'Windows 11 Enterprise'; operatingSystemVersion = '10.0 (22631)'
         userAccountControl = 4096; description = 'Front desk'; location = 'HQ, floor 2'; managedBy = $userDn
         pwdLastSet = [long](Get-Date).AddDays(-12).ToFileTime(); lastLogonTimestamp = [long](Get-Date).AddDays(-3).ToFileTime()
@@ -391,16 +391,16 @@ function Add-Computer([hashtable]$With = @{}) {
     foreach ($k in $With.Keys) { $values[$k] = $With[$k] }
     $script:Fake.Computer = $values
     Rule '^\(objectClass=computer\)$' { New-Result $script:Fake.Computer } 'CN=WS-0142'
-    Rule 'objectCategory=computer\).*ws-01' { New-Result @{ name = 'WS-0142'; sAMAccountName = 'WS-0142$'; operatingSystem = 'Windows 11 Enterprise'; distinguishedName = $compDn } }
+    Rule 'objectCategory=computer\).*ws-01' { New-Result @{ name = 'WS-0142'; sAMAccountName = 'WS-0142$'; operatingSystem = 'Windows 11 Enterprise'; distinguishedName = $pcDn } }
     Rule 'objectCategory=computer\).*=\*?srv' @(
         (New-Result @{ name = 'SRV-FILE01'; operatingSystem = 'Windows Server 2022 Standard'; distinguishedName = 'CN=SRV-FILE01,OU=Servers,DC=example,DC=com' }),
         (New-Result @{ name = 'SRV-APP02'; operatingSystem = 'Windows Server 2019 Datacenter'; distinguishedName = 'CN=SRV-APP02,OU=Servers,DC=example,DC=com' }))
     $entry = New-Object AdqaTest.Entry
-    $entry.Path = $compDn
+    $entry.Path = $pcDn
     $entry.Properties['userAccountControl'].Value = $values.userAccountControl
     $entry.Properties['allowedAttributes'].Value = @('cn', 'description', 'distinguishedName', 'dNSHostName', 'lastLogonTimestamp', 'location', 'managedBy', 'memberOf', 'name', 'objectGUID', 'operatingSystem', 'operatingSystemVersion', 'pwdLastSet', 'sAMAccountName', 'serialNumber', 'userAccountControl', 'whenCreated')
     $entry.Properties['allowedAttributesEffective'].Value = @('description', 'location', 'managedBy', 'serialNumber', 'userAccountControl')
-    $script:Fake.Entries[$compDn] = $entry
+    $script:Fake.Entries[$pcDn] = $entry
     Rule 'lDAPDisplayName=location\)' (New-Result @{ attributeSyntax = '2.5.5.12'; isSingleValued = $true }) 'CN=Schema'
     # reading one attribute of the computer as stored
     Rule '^\(objectClass=\*\)$' { New-Result $script:Fake.Computer } 'CN=WS-0142'
@@ -881,7 +881,7 @@ AppTest 'computers can be found and added to a group as well as people' {
     $ui.LbAddResults.SelectedIndex = 0
     Click $ui.BtnAddToPending
     Click $ui.BtnAddMembers
-    Equal (@($script:Fake.Entries[$script:West.distinguishedName].Properties['member']) -join ' | ') $compDn
+    Equal (@($script:Fake.Entries[$script:West.distinguishedName].Properties['member']) -join ' | ') $pcDn
 }
 
 AppTest 'members can be removed from a group, but only direct ones' {
@@ -931,11 +931,11 @@ AppTest 'a search lists computers and opens the only match' {
     Equal $ui.ChipCompOsText.Text 'Windows 11 Enterprise  10.0 (22631)'
     True ($ui.TxtCompMeta.Text -like 'Last logon: *Machine password set: *Created: Mar 5, 2024') $ui.TxtCompMeta.Text
     Equal $ui.TxtCompDesc.Text 'Description: Front desk     Location: HQ, floor 2     Managed by: Jordan Rivera'
-    Equal $ui.TxtCompDn.Text "DN: $compDn"
+    Equal $ui.TxtCompDn.Text "DN: $pcDn"
     Equal ((@($ui.LbCompGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Kiosk PCs, Wired 802.1X'
     Equal $ui.TxtCompGroupCount.Text '2 group(s).  Ctrl/Shift-click to select several.'
     Equal $ui.TxtStatus.Text '1 computer(s) found.'
-    True ((LastSearch).Scope -eq 'Base' -or ($script:Fake.Searches | Where-Object { $_.Base -eq $compDn -and $_.Scope -eq 'Base' })) 'the computer is read by its own path'
+    True ((LastSearch).Scope -eq 'Base' -or ($script:Fake.Searches | Where-Object { $_.Base -eq $pcDn -and $_.Scope -eq 'Base' })) 'the computer is read by its own path'
 }
 AppTest 'several matches are listed and none is opened until one is picked' {
     $ui.TxtCompSearch.Text = 'srv'
@@ -949,23 +949,23 @@ AppTest 'several matches are listed and none is opened until one is picked' {
 }
 AppTest 'a computer that has gone quiet, or never logged on, is flagged' {
     $script:Fake.Computer.lastLogonTimestamp = [long](Get-Date).AddDays(-40.5).ToFileTime()
-    Load-Computer $compDn
+    Load-Computer $pcDn
     Equal $ui.ChipCompSeenText.Text 'Last logon about 40 days ago'
     $script:Fake.Computer.lastLogonTimestamp = [long](Get-Date).AddDays(-200.5).ToFileTime()
-    Load-Computer $compDn
+    Load-Computer $pcDn
     Equal $ui.ChipCompSeenText.Text 'No logon for 200 days'
     $script:Fake.Computer.Remove('lastLogonTimestamp')
     $script:Fake.Computer.Remove('operatingSystem'); $script:Fake.Computer.Remove('operatingSystemVersion')
     $script:Fake.Computer.Remove('description'); $script:Fake.Computer.Remove('location'); $script:Fake.Computer.Remove('managedBy')
-    Load-Computer $compDn
+    Load-Computer $pcDn
     Equal $ui.ChipCompSeenText.Text 'Never logged on'
     Equal $ui.ChipCompOsText.Text 'Operating system not recorded'
     Equal ('' + $ui.TxtCompDesc.Visibility) 'Collapsed' 'no empty line where the description would be'
     True ($ui.TxtCompMeta.Text -like 'Last logon: never*') $ui.TxtCompMeta.Text
 }
 AppTest 'Disable asks first; Enable does not' {
-    Load-Computer $compDn
-    $entry = $script:Fake.Entries[$compDn]
+    Load-Computer $pcDn
+    $entry = $script:Fake.Entries[$pcDn]
     Equal $ui.BtnCompToggleEnabled.Content 'Disable'
     $script:Fake.Answer = $false
     Click $ui.BtnCompToggleEnabled
@@ -987,7 +987,7 @@ AppTest 'Disable asks first; Enable does not' {
 }
 AppTest 'the Attributes tab lists the computer''s attributes and edits them' {
     Load-User 'jrivera'                                  # a user is open on the other page throughout
-    Load-Computer $compDn
+    Load-Computer $pcDn
     $shown = Rows $ui.DgCompAttrs | ForEach-Object { $_.Name }
     True ($shown -contains 'operatingSystem' -and $shown -contains 'dNSHostName') 'set attributes are listed, spelled as the schema spells them'
     True ($shown -notcontains 'serialNumber') 'unset ones are hidden to begin with'
@@ -1005,13 +1005,13 @@ AppTest 'the Attributes tab lists the computer''s attributes and edits them' {
     Equal ('' + $ui.AttrEditor.Visibility) 'Visible'
     Equal $ui.TxtAttrEditName.Text 'location   on WS-0142'
     Equal $ui.TxtAttrEditValue.Text 'HQ, floor 2'
-    True ((LastSearch).Scope -eq 'Base' -and (LastSearch).Base -eq $compDn) 'the stored value is read from the computer itself'
+    True ((LastSearch).Scope -eq 'Base' -and (LastSearch).Base -eq $pcDn) 'the stored value is read from the computer itself'
     $ui.TxtAttrEditValue.Text = 'HQ, floor 3'
     $script:Fake.Computer.location = 'HQ, floor 3'        # what the directory will report afterwards
     Click $ui.BtnAttrSave
     True ($script:Fake.Confirms[0] -like 'Change location on WS-0142?*From:  HQ, floor 2*To:      HQ, floor 3') $script:Fake.Confirms[0]
-    Equal $script:Fake.Entries[$compDn].Properties['location'].Value 'HQ, floor 3'
-    Equal $script:Fake.Entries[$compDn].Commits 1
+    Equal $script:Fake.Entries[$pcDn].Properties['location'].Value 'HQ, floor 3'
+    Equal $script:Fake.Entries[$pcDn].Commits 1
     Equal $script:Fake.Entries[$userDn].Commits 0 'nothing is written to the user open on the other page'
     Equal ('' + $ui.AttrEditor.Visibility) 'Collapsed'
     Equal (CompAttr 'location').Value 'HQ, floor 3' 'the table shows the new value'
@@ -1023,10 +1023,10 @@ AppTest 'the Attributes tab lists the computer''s attributes and edits them' {
     $ui.TxtAttrEditValue.Text = 'Lead'
     Click $ui.BtnAttrSave
     Equal $script:Fake.Entries[$userDn].Properties['title'].Value 'Lead'
-    Equal $script:Fake.Entries[$compDn].Commits 1
+    Equal $script:Fake.Entries[$pcDn].Commits 1
 }
 AppTest 'the Groups tab takes the computer out of the groups selected there' {
-    Load-Computer $compDn
+    Load-Computer $pcDn
     True (-not $ui.BtnCompLeaveGroups.IsEnabled) 'nothing to remove until a group is selected'
     $ui.LbCompGroups.SelectedIndex = 0
     True $ui.BtnCompLeaveGroups.IsEnabled 'selecting a group offers Remove'
@@ -1037,7 +1037,7 @@ AppTest 'the Groups tab takes the computer out of the groups selected there' {
     $script:Fake.Answer = $true
     $script:Fake.Computer.memberOf = @('CN=Wired 802.1X,OU=Groups,DC=example,DC=com')
     Click $ui.BtnCompLeaveGroups
-    Equal ($script:Fake.Entries[$kioskDn].Calls -join ' | ') "Remove:LDAP://$compDn"
+    Equal ($script:Fake.Entries[$kioskDn].Calls -join ' | ') "Remove:LDAP://$pcDn"
     Equal ((@($ui.LbCompGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Wired 802.1X' 'the list is re-read'
     Equal $ui.TxtStatus.Text 'WS-0142 removed from 1 group(s).'
 
@@ -1051,7 +1051,7 @@ AppTest 'the Groups tab takes the computer out of the groups selected there' {
 }
 AppTest 'the Groups tab finds groups and adds the computer to the ones selected' {
     Add-Groups
-    Load-Computer $compDn
+    Load-Computer $pcDn
     True (-not $ui.BtnCompJoinGroups.IsEnabled) 'nothing to add to until a group is found and selected'
     $ui.TxtCompGroupSearch.Text = 'management'
     Click $ui.BtnCompGroupSearch
@@ -1067,7 +1067,7 @@ AppTest 'the Groups tab finds groups and adds the computer to the ones selected'
     $script:Fake.Answer = $true
     $script:Fake.Computer.memberOf = @($kioskDn, $mgmt)        # what the directory reports afterwards
     Click $ui.BtnCompJoinGroups
-    Equal (@($script:Fake.Entries[$mgmt].Properties['member']) -join ' | ') $compDn
+    Equal (@($script:Fake.Entries[$mgmt].Properties['member']) -join ' | ') $pcDn
     Equal $script:Fake.Entries[$mgmt].Commits 1
     Equal ((@($ui.LbCompGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Facilities Management, Kiosk PCs' 'the list is re-read'
     Equal $ui.TxtStatus.Text 'WS-0142 added to 1 group(s).'
@@ -1080,7 +1080,7 @@ AppTest 'the Groups tab finds groups and adds the computer to the ones selected'
     True ($ui.TxtStatus.Text -like 'WS-0142 added to 0 group(s); 1 failed (it may already be a member) - Facilities Management:*') $ui.TxtStatus.Text
 }
 AppTest 'Test Ports carries the computer over to the Port Test page' {
-    Load-Computer $compDn
+    Load-Computer $pcDn
     Click $ui.BtnCompPorts
     Equal ('' + $ui.PanelPorts.Visibility) 'Visible'
     Equal ('' + $ui.PanelComputers.Visibility) 'Collapsed'
