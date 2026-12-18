@@ -468,6 +468,19 @@ function Add-Computer([hashtable]$With = @{}) {
     Rule '^\(objectClass=\*\)$' { New-Result $script:Fake.Computer } 'CN=WS-0142'
 }
 
+function Add-Groups {
+    $script:Mgmt = @{ name = 'Facilities Management'; sAMAccountName = 'fac-mgmt'; description = 'Managers'; distinguishedName = 'CN=Facilities Management,OU=Groups,DC=example,DC=com' }
+    $script:West = @{ name = 'Sales-West Region folder permissions'; sAMAccountName = 'sales-west'; distinguishedName = 'CN=Sales-West Region folder permissions,OU=Groups,DC=example,DC=com' }
+    Rule 'objectCategory=group\).*management' (New-Result $script:Mgmt)
+    Rule 'objectCategory=group\).*west' (New-Result $script:West)
+    $person = { param($name, $sam) New-Result @{ displayName = $name; sAMAccountName = $sam; mail = "$sam@example.com"; objectClass = @('top', 'person', 'user'); distinguishedName = "CN=$name,OU=Staff,DC=example,DC=com" } }
+    Rule 'memberOf=CN=Facilities Management' @((& $person 'Jordan Rivera' 'jrivera'), (& $person 'Dana Whitfield' 'dwhitfield'))
+    Rule 'memberOf=CN=Sales-West' @((& $person 'Sam Okafor' 'sokafor'), (& $person 'Jordan Rivera' 'jrivera'),
+        (New-Result @{ name = 'West Contractors'; sAMAccountName = 'west-contractors'; objectClass = @('top', 'group'); distinguishedName = 'CN=West Contractors,OU=Groups,DC=example,DC=com' }))
+    Rule 'memberOf:1\.2\.840\.113556\.1\.4\.1941:=CN=Facilities' @((& $person 'Jordan Rivera' 'jrivera'), (& $person 'Dana Whitfield' 'dwhitfield'), (& $person 'Lena Brandt' 'lbrandt'))
+    Rule '\(anr=whit' @((New-Result @{ displayName = 'Dana Whitfield'; sAMAccountName = 'dwhitfield'; distinguishedName = 'CN=Dana Whitfield,OU=Staff,DC=example,DC=com' }),
+        (New-Result @{ displayName = 'Owen Whitaker'; sAMAccountName = 'owhitaker'; distinguishedName = 'CN=Owen Whitaker,OU=Staff,DC=example,DC=com' }))
+}
 function Add-PrimaryGroups {
     # Gives the user and the computer a SID and a primary group, as real accounts have.
     $bytes = { param($text) $sid = New-Object System.Security.Principal.SecurityIdentifier $text; $b = New-Object byte[] $sid.BinaryLength; $sid.GetBinaryForm($b, 0); , $b }
@@ -957,19 +970,6 @@ AppTest 'Cancel leaves the DC as it was' {
 }
 
 Write-Host 'Group lookup'
-function Add-Groups {
-    $script:Mgmt = @{ name = 'Facilities Management'; sAMAccountName = 'fac-mgmt'; description = 'Managers'; distinguishedName = 'CN=Facilities Management,OU=Groups,DC=example,DC=com' }
-    $script:West = @{ name = 'Sales-West Region folder permissions'; sAMAccountName = 'sales-west'; distinguishedName = 'CN=Sales-West Region folder permissions,OU=Groups,DC=example,DC=com' }
-    Rule 'objectCategory=group\).*management' (New-Result $script:Mgmt)
-    Rule 'objectCategory=group\).*west' (New-Result $script:West)
-    $person = { param($name, $sam) New-Result @{ displayName = $name; sAMAccountName = $sam; mail = "$sam@example.com"; objectClass = @('top', 'person', 'user'); distinguishedName = "CN=$name,OU=Staff,DC=example,DC=com" } }
-    Rule 'memberOf=CN=Facilities Management' @((& $person 'Jordan Rivera' 'jrivera'), (& $person 'Dana Whitfield' 'dwhitfield'))
-    Rule 'memberOf=CN=Sales-West' @((& $person 'Sam Okafor' 'sokafor'), (& $person 'Jordan Rivera' 'jrivera'),
-        (New-Result @{ name = 'West Contractors'; sAMAccountName = 'west-contractors'; objectClass = @('top', 'group'); distinguishedName = 'CN=West Contractors,OU=Groups,DC=example,DC=com' }))
-    Rule 'memberOf:1\.2\.840\.113556\.1\.4\.1941:=CN=Facilities' @((& $person 'Jordan Rivera' 'jrivera'), (& $person 'Dana Whitfield' 'dwhitfield'), (& $person 'Lena Brandt' 'lbrandt'))
-    Rule '\(anr=whit' @((New-Result @{ displayName = 'Dana Whitfield'; sAMAccountName = 'dwhitfield'; distinguishedName = 'CN=Dana Whitfield,OU=Staff,DC=example,DC=com' }),
-        (New-Result @{ displayName = 'Owen Whitaker'; sAMAccountName = 'owhitaker'; distinguishedName = 'CN=Owen Whitaker,OU=Staff,DC=example,DC=com' }))
-}
 AppTest 'group search matches words anywhere in the name and shows members' {
     Add-Groups
     $ui.TxtGroupSearch.Text = 'west folder'

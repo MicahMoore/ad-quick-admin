@@ -1873,8 +1873,10 @@ function Get-PrimaryGroup {
     param($Result)
     try {
         $rid = Get-Prop $Result 'primarygroupid'
-        $sid = Get-Prop $Result 'objectsid'
-        if ($null -eq $rid -or -not ($sid -is [byte[]])) { return $null }
+        if ($null -eq $rid -or -not $Result.Properties.Contains('objectsid')) { return $null }
+        # read in place: handing a byte array back from a function would take it apart
+        $sid = $Result.Properties['objectsid'][0]
+        if (-not ($sid -is [byte[]])) { return $null }
         $own = (New-Object System.Security.Principal.SecurityIdentifier ($sid, 0)).Value
         $groupSid = ($own -replace '-\d+$', '') + "-$rid"
         $g = (New-Searcher -Filter "(&(objectCategory=group)(objectSid=$groupSid))" -Props @('name', 'distinguishedname')).FindOne()
@@ -3131,15 +3133,17 @@ function Update-NetGrid {
 }
 
 function Invoke-AdapterChange {
-    # Runs the commands and reports how it went. $Done is the message for success.
+    # Runs the commands and reports how it went. $Done is the message for
+    # success. Whether it worked is left in $script:NetChangeWorked.
     param([string[]]$Commands, [string]$Done)
+    $script:NetChangeWorked = $false
     try {
         Set-Status 'Applying...'
         $said = Get-NetshComplaint (Invoke-Netsh $Commands)
         Update-NetGrid
-        if ($said) { Set-Status "netsh reported: $said" 'error'; return $false }
+        if ($said) { Set-Status "netsh reported: $said" 'error'; return }
         Set-Status $Done 'ok'
-        $true
+        $script:NetChangeWorked = $true
     }
     catch {
         $why = $_.Exception.GetBaseException()
@@ -3147,7 +3151,6 @@ function Invoke-AdapterChange {
             Set-Status 'Nothing was changed: the administrator prompt was cancelled.'
         }
         else { Set-Status "Could not apply the change: $($why.Message)" 'error' }
-        $false
     }
 }
 
@@ -3207,7 +3210,8 @@ function Save-NetEdit {
     if ($a.Status -eq 'up') { $text += "`n`nThis adapter is connected. If it is the one this computer is using, the connection may drop for a moment." }
     if (-not (Confirm-Action -Text $text -Title 'Confirm' -Icon 'Warning')) { return }
     $name = $a.Name
-    if (Invoke-AdapterChange $commands "IPv4 settings of $name changed.") { $ui.NetEditor.Visibility = 'Collapsed'; $script:NetEdit = $null }
+    Invoke-AdapterChange $commands "IPv4 settings of $name changed."
+    if ($script:NetChangeWorked) { $ui.NetEditor.Visibility = 'Collapsed'; $script:NetEdit = $null }
 }
 
 function Switch-Adapter {
@@ -3217,13 +3221,13 @@ function Switch-Adapter {
     $name = [string]$Adapter.Name
     if ($name -notmatch '^[A-Za-z0-9 _.()#-]+$') { Set-Status "The adapter name '$name' has characters this tool will not pass on to netsh." 'error'; return }
     if ($Adapter.Status -eq 'disabled') {
-        [void](Invoke-AdapterChange @("interface set interface name=`"$name`" admin=enabled") "$name enabled.")
+        Invoke-AdapterChange @("interface set interface name=`"$name`" admin=enabled") "$name enabled."
         return
     }
     $text = "Disable '$name'?"
     if ($Adapter.Status -eq 'up') { $text += "`n`nIt is connected. If it is the one this computer is using, the network connection will be lost until it is enabled again." }
     if (-not (Confirm-Action -Text $text -Title 'Confirm' -Icon 'Warning')) { return }
-    [void](Invoke-AdapterChange @("interface set interface name=`"$name`" admin=disabled") "$name disabled.")
+    Invoke-AdapterChange @("interface set interface name=`"$name`" admin=disabled") "$name disabled."
 }
 
 function Open-NetworkConnections {
