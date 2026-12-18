@@ -3480,6 +3480,15 @@ function Open-DirectoryObject {
 }
 
 # pinned containers: kept at the top of the left pane, and between sessions
+function Get-PinWhere {
+    # What a pin shows beside its name, to tell same-named containers apart:
+    # the container it is in, or the domain for one at the top.
+    param([string]$Dn)
+    $parent = Get-DnParent $Dn
+    if ($parent -eq $script:DefaultNC) { return $script:DnsRoot }
+    Get-DnName $parent
+}
+
 function Read-Pins {
     $script:PinsAll = @()
     try {
@@ -3492,7 +3501,7 @@ function Read-Pins {
         }
     } catch { }      # an unreadable file is the same as no pins
     $script:Pins = @($script:PinsAll | Where-Object { $_.Domain -eq $script:DnsRoot } | ForEach-Object {
-        [pscustomobject]@{ Name = $_.Name; Dn = $_.Dn; Where = (Get-DnName (Get-DnParent $_.Dn)) }
+        [pscustomobject]@{ Name = $_.Name; Dn = $_.Dn; Where = (Get-PinWhere $_.Dn) }
     })
 }
 
@@ -3551,7 +3560,7 @@ function Switch-OuPin {
     $dn = [string]$node.Tag
     $pin = $script:Pins | Where-Object { $_.Dn -eq $dn } | Select-Object -First 1
     if ($pin) { Remove-Pin $pin; return }
-    $script:Pins = @($script:Pins) + [pscustomobject]@{ Name = [string]$node.Header; Dn = $dn; Where = (Get-DnName (Get-DnParent $dn)) }
+    $script:Pins = @($script:Pins) + [pscustomobject]@{ Name = [string]$node.Header; Dn = $dn; Where = (Get-PinWhere $dn) }
     Save-Pins
     Update-PinList
     Set-PinStatus "$($node.Header) pinned. It stays at the top of the left pane."

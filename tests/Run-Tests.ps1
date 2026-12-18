@@ -1390,7 +1390,7 @@ AppTest 'containers can be pinned, and the pins are remembered' {
     Equal $ui.BtnOuPin.Content 'Pin' 'the button follows the container that is open'
     Open-DirectoryObject (Rows $ui.DgOu | Where-Object { $_.Kind -eq 'container' })
     Click $ui.BtnOuPin
-    Equal ((@($ui.LbPins.ItemsSource) | ForEach-Object { "$($_.Name) in $($_.Where)" }) -join ', ') 'Workstations in example, Field Staff in Staff'
+    Equal ((@($ui.LbPins.ItemsSource) | ForEach-Object { "$($_.Name) in $($_.Where)" }) -join ', ') 'Workstations in example.com, Field Staff in Staff'
     Equal $ui.LbPins.SelectedIndex 1 'the pin that is open is marked'
 
     # what was written, and that another domain's pins in the same file are left alone
