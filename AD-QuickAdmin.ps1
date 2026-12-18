@@ -1382,9 +1382,14 @@ $xaml = @'
               <DataGridTextColumn.ElementStyle>
                 <Style TargetType="TextBlock">
                   <Style.Triggers>
-                    <DataTrigger Binding="{Binding Result}" Value="open">
+                    <!-- green, except on a selected row, where it would not show against the light bar -->
+                    <MultiDataTrigger>
+                      <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Result}" Value="open"/>
+                        <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}}" Value="False"/>
+                      </MultiDataTrigger.Conditions>
                       <Setter Property="Foreground" Value="#8FD68F"/>
-                    </DataTrigger>
+                    </MultiDataTrigger>
                   </Style.Triggers>
                 </Style>
               </DataGridTextColumn.ElementStyle>
@@ -1425,9 +1430,14 @@ $xaml = @'
               <DataGridTextColumn.ElementStyle>
                 <Style TargetType="TextBlock">
                   <Style.Triggers>
-                    <DataTrigger Binding="{Binding Status}" Value="up">
+                    <!-- green, except on a selected row, where it would not show against the light bar -->
+                    <MultiDataTrigger>
+                      <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Status}" Value="up"/>
+                        <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=DataGridCell}}" Value="False"/>
+                      </MultiDataTrigger.Conditions>
                       <Setter Property="Foreground" Value="#8FD68F"/>
-                    </DataTrigger>
+                    </MultiDataTrigger>
                   </Style.Triggers>
                 </Style>
               </DataGridTextColumn.ElementStyle>
