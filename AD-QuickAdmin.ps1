@@ -1543,8 +1543,10 @@ function ConvertTo-AttrValue {
             if ($n -ge [int]::MinValue -and $n -le [int]::MaxValue) { return @{ Value = [int]$n; Text = "$n" } }
             $li = New-Object -ComObject LargeInteger
             $bytes = [System.BitConverter]::GetBytes($n)
-            $li.LowPart  = [System.BitConverter]::ToInt32($bytes, 0)
-            $li.HighPart = [System.BitConverter]::ToInt32($bytes, 4)
+            # set through the COM interface itself: PowerShell's own view of this object is unreliable
+            $set = [System.Reflection.BindingFlags]::SetProperty
+            [void]$li.GetType().InvokeMember('LowPart',  $set, $null, $li, @([System.BitConverter]::ToInt32($bytes, 0)))
+            [void]$li.GetType().InvokeMember('HighPart', $set, $null, $li, @([System.BitConverter]::ToInt32($bytes, 4)))
             return @{ Value = $li; Text = "$n" }
         }
         default { return @{ Value = $Line; Text = $Line } }

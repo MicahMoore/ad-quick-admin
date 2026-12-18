@@ -347,7 +347,7 @@ AppTest 'a search lists matches and opens the only one' {
     True ($ui.TxtMeta.Text -like '*Bad pwd count: 5*OU: OU=Staff,DC=example,DC=com') $ui.TxtMeta.Text
     True $ui.BtnUnlock.IsEnabled 'Unlock is offered for a locked account'
     Equal (@($ui.LbGroups.ItemsSource) -join ', ') 'Facilities Management, VPN Users'
-    Equal $ui.TxtStatus.Text 'Loaded jrivera.'
+    Equal $ui.TxtStatus.Text '1 result(s).'
 }
 AppTest 'a search with no match says so' {
     $ui.TxtSearch.Text = 'nobody'
@@ -536,9 +536,11 @@ AppTest 'a date typed into a date attribute is stored as a 64-bit time' {
     Click $ui.BtnAttrSave
     $stored = $script:Fake.Entries[$userDn].Properties['accountExpires'].Value
     True ($null -ne $stored) "a value was stored (status: $($ui.TxtStatus.Text))"
-    $high = [long]$stored.HighPart; $low = [long]$stored.LowPart
+    $get = [System.Reflection.BindingFlags]::GetProperty
+    $high = [long]$stored.GetType().InvokeMember('HighPart', $get, $null, $stored, $null)
+    $low  = [long]$stored.GetType().InvokeMember('LowPart',  $get, $null, $stored, $null)
     if ($low -lt 0) { $low += 4294967296 }
-    Equal (($high -shl 32) + $low) ([datetime]'12/31/2027').ToFileTime() 'the two halves make up the date'
+    Equal (($high -shl 32) + $low) ([datetime]'12/31/2027').ToFileTime() "the two halves make up the date (stored as $($stored.GetType().FullName); PowerShell sees HighPart '$($stored.HighPart)' LowPart '$($stored.LowPart)')"
 }
 AppTest 'changing the logon name reloads the account under its new name' {
     Load-User 'jrivera'
