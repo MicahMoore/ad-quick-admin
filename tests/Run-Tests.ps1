@@ -1362,7 +1362,7 @@ Write-Host 'Network adapters'
 AppTest 'the page lists this machine''s adapters' {
     $ui.NavNet.IsChecked = $true
     Equal ('' + $ui.PanelNet.Visibility) 'Visible'
-    $rows = Rows $ui.DgNet
+    $rows = @(Rows $ui.DgNet)       # @(): a machine with one adapter gives one row, not a list
     True ($rows.Count -ge 1) 'the machine running the tests has an adapter'
     True ([bool]$rows[0].Name) 'with a name'
     Equal $ui.TxtStatus.Text "$($rows.Count) adapter(s) on this computer."
