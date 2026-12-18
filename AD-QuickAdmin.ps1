@@ -13,6 +13,8 @@
       - Reset passwords + random password generator          [Kerberos 464 / SMB 445]
       - Browse every attribute of an account (filterable) and edit
         it, as in the Attribute Editor; group membership      [LDAP 389]
+      - Remove members from a group, or an account from its groups [LDAP 389]
+      - Port Test: check which TCP ports answer on other computers
       - Shows which domain controller is answering, follows it when Windows
         switches to another, and lets you pick a specific one   [title line]
 
@@ -552,6 +554,7 @@ $xaml = @'
           <TextBlock DockPanel.Dock="Left" Text="Tools" Foreground="{StaticResource Dim}" Margin="8,0,8,0"/>
           <Border Height="1" Background="{StaticResource Dim}" VerticalAlignment="Center"/>
         </DockPanel>
+        <RadioButton x:Name="NavPorts" Style="{StaticResource NavItem}" Content="Port Test"/>
         <RadioButton x:Name="NavPwGen" Style="{StaticResource NavItem}" Content="Password Generator"/>
       </StackPanel>
       <Border Grid.Column="1" Background="{StaticResource Rule}"/>
@@ -677,7 +680,16 @@ $xaml = @'
                   </DockPanel>
                 </TabItem>
                 <TabItem Header="Groups">
-                  <ListBox x:Name="LbGroups" Margin="0,10,0,0" FontSize="12"/>
+                  <DockPanel Margin="0,10,0,0">
+                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8" LastChildFill="False">
+                      <Button x:Name="BtnLeaveGroups" DockPanel.Dock="Right" Style="{StaticResource BtnDanger}"
+                              Content="Remove from Selected" IsEnabled="False"/>
+                      <TextBlock x:Name="TxtUserGroupCount" DockPanel.Dock="Left" Text="" VerticalAlignment="Center"
+                                 Foreground="{StaticResource Dim}"/>
+                    </DockPanel>
+                    <ListBox x:Name="LbGroups" FontSize="12" SelectionMode="Extended" DisplayMemberPath="Name"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+                  </DockPanel>
                 </TabItem>
               </TabControl>
             </Grid>
@@ -769,7 +781,8 @@ $xaml = @'
               </StackPanel>
 
               <WrapPanel Grid.Row="1" Margin="0,12,0,0">
-                <Button x:Name="BtnExportGroup" Style="{StaticResource BtnGhost}" Content="Export Members (CSV)" Margin="0,0,14,6"/>
+                <Button x:Name="BtnExportGroup" Style="{StaticResource BtnGhost}" Content="Export Members (CSV)" Margin="0,0,8,6"/>
+                <Button x:Name="BtnRemoveMembers" Style="{StaticResource BtnDanger}" Content="Remove Selected" Margin="0,0,14,6" IsEnabled="False"/>
                 <CheckBox x:Name="ChkNested" Content="Include nested members" VerticalAlignment="Center" Margin="0,0,14,6"/>
                 <TextBlock x:Name="TxtMemberCount" Text="" Foreground="{StaticResource Dim}"
                            VerticalAlignment="Center" Margin="0,0,0,6"/>
@@ -859,6 +872,59 @@ $xaml = @'
             </Grid>
           </Border>
         </Grid>
+      </Grid>
+
+      <!-- PORT TEST PANEL -->
+      <Grid x:Name="PanelPorts" Grid.Column="2" Margin="18,12,18,10" Visibility="Collapsed">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0">
+          <TextBlock Text="Port Test" FontSize="15" FontWeight="Bold"/>
+          <TextBlock Text="Checks whether TCP ports answer on one or more computers, from this machine."
+                     Foreground="{StaticResource Dim}" Margin="0,2,0,12" TextWrapping="Wrap"/>
+        </StackPanel>
+        <DockPanel Grid.Row="1" Margin="0,0,0,8">
+          <TextBlock DockPanel.Dock="Left" Text="Hosts:" FontWeight="Bold" VerticalAlignment="Center" Width="62"/>
+          <TextBox x:Name="TxtPortHosts" Style="{StaticResource Input}"/>
+        </DockPanel>
+        <DockPanel Grid.Row="2" Margin="0,0,0,8">
+          <Button x:Name="BtnPortTest" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Test"
+                  Margin="10,0,0,0" Width="110"/>
+          <TextBlock DockPanel.Dock="Left" Text="Ports:" FontWeight="Bold" VerticalAlignment="Center" Width="62"/>
+          <TextBox x:Name="TxtPortPorts" Style="{StaticResource Input}"/>
+        </DockPanel>
+        <WrapPanel Grid.Row="3" Margin="62,0,0,12">
+          <TextBlock Text="fill in:" Foreground="{StaticResource Dim}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+          <Button x:Name="BtnPortsAd" Style="{StaticResource BtnGhost}" Content="AD" Padding="8,2" FontSize="12" Margin="0,0,6,0"/>
+          <Button x:Name="BtnPortsWeb" Style="{StaticResource BtnGhost}" Content="Web" Padding="8,2" FontSize="12" Margin="0,0,6,0"/>
+          <Button x:Name="BtnPortsRemote" Style="{StaticResource BtnGhost}" Content="Remote access" Padding="8,2" FontSize="12" Margin="0,0,14,0"/>
+          <TextBlock Text="hosts and ports: separate with commas or spaces; 3268-3269 is a range"
+                     Foreground="{StaticResource Dim}" VerticalAlignment="Center"/>
+        </WrapPanel>
+        <DataGrid x:Name="DgPorts" Grid.Row="4" AutoGenerateColumns="False" IsReadOnly="True"
+                  CanUserAddRows="False" FontSize="12" SelectionUnit="Cell">
+          <DataGrid.Columns>
+            <DataGridTextColumn Header="Host" Binding="{Binding Host}" Width="260"/>
+            <DataGridTextColumn Header="Address" Binding="{Binding Address}" Width="170"/>
+            <DataGridTextColumn Header="Port" Binding="{Binding Port}" Width="80"/>
+            <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="*">
+              <DataGridTextColumn.ElementStyle>
+                <Style TargetType="TextBlock">
+                  <Style.Triggers>
+                    <DataTrigger Binding="{Binding Result}" Value="open">
+                      <Setter Property="Foreground" Value="#8FD68F"/>
+                    </DataTrigger>
+                  </Style.Triggers>
+                </Style>
+              </DataGridTextColumn.ElementStyle>
+            </DataGridTextColumn>
+          </DataGrid.Columns>
+        </DataGrid>
       </Grid>
 
       <!-- PWGEN PANEL -->
@@ -1288,9 +1354,13 @@ function Load-User {
         # groups
         $groups = @()
         if ($r.Properties.Contains('memberof')) {
-            $groups = @($r.Properties['memberof'] | ForEach-Object { ("$_" -split ',',2)[0] -replace '^CN=' } | Sort-Object)
+            $groups = @($r.Properties['memberof'] | ForEach-Object {
+                [pscustomobject]@{ Name = (("$_" -split ',',2)[0] -replace '^CN='); Dn = "$_" }
+            } | Sort-Object Name)
         }
         $ui.LbGroups.ItemsSource = $groups
+        $ui.TxtUserGroupCount.Text = "$($groups.Count) group(s).  Ctrl/Shift-click to select several."
+        $ui.BtnLeaveGroups.IsEnabled = $false
         $ui.DetailGrid.Visibility = 'Visible'
         Set-Status "Loaded $($script:CurrentSam)." 'ok'
     }
@@ -1732,6 +1802,70 @@ $ui.ChkNested.Add_Click({
     if ($script:CurrentGroup) { Load-Group $script:CurrentGroup }
 })
 
+function Remove-GroupMember {
+    # Takes one member out of one group. Uses the directory's own "remove
+    # member" operation, which works whatever the size of the group.
+    param([string]$GroupDn, [string]$MemberDn)
+    $group = New-DirEntry $GroupDn
+    try { [void]$group.Invoke('Remove', @($script:LdapPrefix + ($MemberDn -replace '/', '\/'))) }
+    finally { $group.Dispose() }
+}
+
+function Get-SelectedMembers {
+    # The members whose rows have a selected cell, each once.
+    $seen = @{}
+    foreach ($cell in $ui.DgMembers.SelectedCells) {
+        $m = $cell.Item
+        if ($m -and $m.Dn -and -not $seen.ContainsKey($m.Dn)) { $seen[$m.Dn] = $true; $m }
+    }
+}
+
+function Remove-SelectedMembers {
+    param($Members)
+    $members = @($Members)
+    if (-not $script:CurrentGroup -or $members.Count -eq 0) { return }
+    if ($ui.ChkNested.IsChecked) {
+        Set-Status "Untick 'Include nested members' first: only direct members can be removed." 'error'
+        return
+    }
+    $names = ($members | Select-Object -First 8 | ForEach-Object { $_.Name }) -join ', '
+    if ($members.Count -gt 8) { $names += ", and $($members.Count - 8) more" }
+    if (-not (Confirm-Action -Text "Remove $($members.Count) member(s) from '$($script:CurrentGroup.Name)'?`n`n$names" -Title 'Confirm' -Icon 'Warning')) { return }
+    $removed = 0; $failed = @()
+    foreach ($m in $members) {
+        try { Remove-GroupMember -GroupDn $script:CurrentGroup.Dn -MemberDn $m.Dn; $removed++ }
+        catch { $failed += "$($m.Name): $($_.Exception.Message)" }
+    }
+    Load-Group $script:CurrentGroup
+    if ($failed.Count) { Set-Status "$removed removed from $($script:CurrentGroup.Name); $($failed.Count) could not be removed - $($failed[0])" 'error' }
+    else { Set-Status "$removed removed from $($script:CurrentGroup.Name)." 'ok' }
+}
+
+$ui.DgMembers.Add_SelectedCellsChanged({ $ui.BtnRemoveMembers.IsEnabled = (@(Get-SelectedMembers).Count -gt 0) })
+$ui.BtnRemoveMembers.Add_Click({ Remove-SelectedMembers (Get-SelectedMembers) })
+
+# user page, Groups tab: take the account out of the groups selected there
+function Remove-UserFromGroups {
+    param($Groups)
+    $groups = @($Groups)
+    if (-not $script:CurrentDn -or $groups.Count -eq 0) { return }
+    $names = ($groups | Select-Object -First 8 | ForEach-Object { $_.Name }) -join ', '
+    if ($groups.Count -gt 8) { $names += ", and $($groups.Count - 8) more" }
+    if (-not (Confirm-Action -Text "Remove $($script:CurrentSam) from $($groups.Count) group(s)?`n`n$names" -Title 'Confirm' -Icon 'Warning')) { return }
+    $removed = 0; $failed = @()
+    foreach ($g in $groups) {
+        try { Remove-GroupMember -GroupDn $g.Dn -MemberDn $script:CurrentDn; $removed++ }
+        catch { $failed += "$($g.Name): $($_.Exception.Message)" }
+    }
+    $sam = $script:CurrentSam
+    Load-User $sam
+    if ($failed.Count) { Set-Status "$sam removed from $removed group(s); $($failed.Count) failed - $($failed[0])" 'error' }
+    else { Set-Status "$sam removed from $removed group(s)." 'ok' }
+}
+
+$ui.LbGroups.Add_SelectionChanged({ $ui.BtnLeaveGroups.IsEnabled = ($ui.LbGroups.SelectedItems.Count -gt 0) })
+$ui.BtnLeaveGroups.Add_Click({ Remove-UserFromGroups @($ui.LbGroups.SelectedItems) })
+
 $ui.BtnExportGroup.Add_Click({
     if ($script:CurrentGroup) { Export-MembersCsv $script:CurrentMembers "$($script:CurrentGroup.Sam)-members.csv" }
 })
@@ -1831,6 +1965,105 @@ $ui.BtnAddMembers.Add_Click({
     Load-Group $script:CurrentGroup
 })
 
+# ---------------------------------------------------------------- port test --
+# "Can this machine reach that port?" for one or more hosts, like
+# Test-NetConnection, but several at once.
+
+$script:PortPresets = @{
+    Ad     = '53, 88, 135, 389, 445, 464, 636, 3268, 3269'
+    Web    = '80, 443'
+    Remote = '22, 3389, 5985, 5986'
+}
+$script:PortTimeoutMs = 3000
+$script:PortCheckLimit = 256      # hosts x ports; this is a spot check, not a scanner
+
+function ConvertTo-HostList {
+    param([string]$Text)
+    @($Text -split '[\s,;]+' | Where-Object { $_ } | Select-Object -Unique)
+}
+
+function ConvertTo-PortList {
+    # "389, 636 3268-3269" -> 389, 636, 3268, 3269. Throws on anything else.
+    param([string]$Text)
+    $ports = New-Object System.Collections.Generic.List[int]
+    foreach ($part in ($Text -split '[\s,;]+' | Where-Object { $_ })) {
+        if ($part -match '^(\d{1,5})$') { $from = [int]$Matches[1]; $to = $from }
+        elseif ($part -match '^(\d{1,5})-(\d{1,5})$') { $from = [int]$Matches[1]; $to = [int]$Matches[2] }
+        else { throw "'$part' is not a port. Use numbers such as 389, or a range such as 3268-3269." }
+        if ($from -lt 1 -or $to -gt 65535 -or $from -gt $to) { throw "'$part' is not a valid port or range (ports run from 1 to 65535)." }
+        if ($to - $from -ge $script:PortCheckLimit) { throw "'$part' is too wide a range for a spot check." }
+        for ($p = $from; $p -le $to; $p++) { if (-not $ports.Contains($p)) { $ports.Add($p) } }
+    }
+    $ports.ToArray()
+}
+
+function Resolve-PortHost {
+    # The address to connect to: the first IPv4 one if there is any, else the first.
+    param([string]$Name)
+    $all = @([System.Net.Dns]::GetHostAddresses($Name))
+    $v4 = @($all | Where-Object { $_.AddressFamily -eq 'InterNetwork' })
+    if ($v4.Count) { return $v4[0] }
+    $all[0]
+}
+
+function Test-TcpPorts {
+    # Tries every address/port at the same moment and waits once, so the whole
+    # test takes about one timeout however many checks there are.
+    # $Checks: objects with Address ([ipaddress]) and Port. Returns a result text per check, in order.
+    param($Checks, [int]$TimeoutMs = $script:PortTimeoutMs)
+    $pending = @(foreach ($c in $Checks) {
+        $client = New-Object System.Net.Sockets.TcpClient ($c.Address.AddressFamily)
+        @{ Client = $client; Task = $client.ConnectAsync($c.Address, [int]$c.Port) }
+    })
+    try { [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($pending | ForEach-Object { $_.Task }), $TimeoutMs) } catch { }
+    foreach ($p in $pending) {
+        if ($p.Task.IsCompleted -and -not $p.Task.IsFaulted -and $p.Client.Connected) { 'open' }
+        elseif ($p.Task.IsFaulted) { 'closed (it answered and refused)' }
+        else { 'no answer (a firewall, or nothing there)' }
+        try { $p.Client.Close() } catch { }
+    }
+}
+
+function Invoke-PortTest {
+    try {
+        $hosts = ConvertTo-HostList $ui.TxtPortHosts.Text
+        if ($hosts.Count -eq 0) { Set-Status 'Enter at least one host name or IP address.' 'error'; return }
+        $ports = @(ConvertTo-PortList $ui.TxtPortPorts.Text)
+        if ($ports.Count -eq 0) { Set-Status 'Enter at least one port.' 'error'; return }
+        if ($hosts.Count * $ports.Count -gt $script:PortCheckLimit) {
+            Set-Status "That is $($hosts.Count * $ports.Count) checks; the limit is $($script:PortCheckLimit). Use fewer hosts or ports." 'error'
+            return
+        }
+        Set-Status "Testing $($ports.Count) port(s) on $($hosts.Count) host(s)..."
+        $rows = New-Object System.Collections.ArrayList
+        $checks = New-Object System.Collections.ArrayList
+        foreach ($h in $hosts) {
+            $address = $null
+            try { $address = Resolve-PortHost $h } catch { }
+            foreach ($p in $ports) {
+                $row = [pscustomobject]@{ Host = $h; Address = "$address"; Port = $p; Result = 'name not found' }
+                [void]$rows.Add($row)
+                if ($address) { [void]$checks.Add(@{ Address = $address; Port = $p; Row = $row }) }
+            }
+        }
+        if ($checks.Count) {
+            $results = @(Test-TcpPorts $checks)
+            for ($i = 0; $i -lt $checks.Count; $i++) { $checks[$i].Row.Result = $results[$i] }
+        }
+        $ui.DgPorts.ItemsSource = $rows.ToArray()
+        $open = @($rows | Where-Object { $_.Result -eq 'open' }).Count
+        Set-Status "$open of $($rows.Count) open." 'ok'
+    }
+    catch { Set-Status "Port test failed: $($_.Exception.Message)" 'error' }
+}
+
+$ui.BtnPortTest.Add_Click({ Invoke-PortTest })
+$ui.TxtPortHosts.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Return') { Invoke-PortTest } })
+$ui.TxtPortPorts.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Return') { Invoke-PortTest } })
+$ui.BtnPortsAd.Add_Click({ $ui.TxtPortPorts.Text = $script:PortPresets.Ad })
+$ui.BtnPortsWeb.Add_Click({ $ui.TxtPortPorts.Text = $script:PortPresets.Web })
+$ui.BtnPortsRemote.Add_Click({ $ui.TxtPortPorts.Text = $script:PortPresets.Remote })
+
 # ----------------------------------------------------- password generator --
 function Update-GenPassword {
     $ui.TxtGenOut.Text = New-RandomPassword -Length ([int]$ui.SldLen.Value) `
@@ -1844,12 +2077,13 @@ $ui.BtnCopyGen.Add_Click({
 
 # --------------------------------------------------------------- navigation --
 function Show-Panel { param([string]$Name)
-    foreach ($p in 'PanelUsers','PanelGroups','PanelPwGen') {
+    foreach ($p in 'PanelUsers','PanelGroups','PanelPorts','PanelPwGen') {
         $ui[$p].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' }
     }
 }
 $ui.NavUsers.Add_Checked({ Show-Panel 'PanelUsers' })
 $ui.NavGroups.Add_Checked({ Show-Panel 'PanelGroups' })
+$ui.NavPorts.Add_Checked({ Show-Panel 'PanelPorts'; if (-not $ui.TxtPortHosts.Text -and $script:DcName) { $ui.TxtPortHosts.Text = $script:DcName }; if (-not $ui.TxtPortPorts.Text) { $ui.TxtPortPorts.Text = $script:PortPresets.Ad } })
 $ui.NavPwGen.Add_Checked({ Show-Panel 'PanelPwGen'; if (-not $ui.TxtGenOut.Text) { Update-GenPassword } })
 
 # ------------------------------------------------------------------ startup --

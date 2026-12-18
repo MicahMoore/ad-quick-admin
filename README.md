@@ -1,5 +1,7 @@
 # AD Quick Admin
 
+[![CI](https://github.com/MicahMoore/ad-quick-admin/actions/workflows/ci.yml/badge.svg)](https://github.com/MicahMoore/ad-quick-admin/actions/workflows/ci.yml)
+
 A standalone PowerShell window for everyday Active Directory admin work, with a dark, terminal-style look.
 
 ![User Lookup](docs/users.png)
@@ -8,16 +10,21 @@ A standalone PowerShell window for everyday Active Directory admin work, with a 
 
 ## What it does
 
-- **User Lookup** - search by name, username or email; see whether the account is enabled, locked out, and when the password expires; unlock, enable or disable, reset the password, and toggle "must change password at next logon".
+- **User Lookup** - search by name, username or email; see whether the account is enabled, locked out, and when the password expires; unlock, enable or disable, reset the password, and toggle "must change password at next logon". The Groups tab lists the account's groups and can take it out of them.
 - **Attribute editor** - lists every attribute an account can have (tick "Show unset too" for the empty ones), marks the ones you are not allowed to change, and lets you edit the rest. It asks before writing.
-- **Group Lookup** - search that matches words anywhere in a group's name; view and export members; collect groups from several searches and export one de-duplicated member list; add several people to a group at once.
+- **Group Lookup** - search that matches words anywhere in a group's name; view and export members; collect groups from several searches and export one de-duplicated member list; add several people to a group at once; remove members.
 - **Domain controller** - the title line shows which DC is answering and follows it if Windows switches to another. "change" lists every DC in the domain so you can pick one.
+- **Port Test** - checks which TCP ports answer on one or more computers, all at once, like `Test-NetConnection` for a list.
 - **Password Generator**.
 
 | | |
 | --- | --- |
 | ![Editing an attribute](docs/attribute-editor.png) | ![Choosing a domain controller](docs/dc-picker.png) |
-| ![Group Lookup](docs/groups.png) | |
+| ![Group Lookup](docs/groups.png) | ![Port Test](docs/port-test.png) |
+
+## Get it
+
+Download `ad-quick-admin-<version>.zip` from the [latest release](https://github.com/MicahMoore/ad-quick-admin/releases/latest) and unzip it, or clone the repository. The app is the single file `AD-QuickAdmin.ps1`.
 
 ## Requirements
 
@@ -44,10 +51,72 @@ Options:
 - Press Enter in a search box to search.
 - Ctrl-click or Shift-click selects several rows.
 - Double-click adds a group to the combine list, adds a person to the pending list, or opens an attribute for editing.
+- Anything that changes the directory asks first, except unlocking and enabling an account.
 - The line at the bottom reports what just happened; errors from the directory appear there in red.
+
+**This tool changes real accounts.** Unlocks, password resets, attribute edits and group changes take effect in your directory as soon as you confirm them.
+
+### Editing attributes
+
+| Kind of attribute | Editable |
+| --- | --- |
+| Text (title, department, description, mail ...) | Yes |
+| Links to other objects, such as manager | Yes, as a distinguished name |
+| TRUE / FALSE | Yes |
+| Whole numbers, such as userAccountControl | Yes |
+| Large numbers, such as accountExpires | Yes; for date-type ones you can type a date |
+| Date-and-time attributes | No, view only |
+| Binary data (photos, certificates, SIDs) | No, view only |
+
+Attributes that hold several values take one per line. "Clear Value" removes the value entirely.
+
+### Port Test
+
+Type host names or IP addresses and ports, separated by commas or spaces; `3268-3269` is a range. The AD, Web and Remote access buttons fill in common sets. Each result is one of:
+
+| Result | Meaning |
+| --- | --- |
+| open | something accepted the connection |
+| closed | the computer answered and refused |
+| no answer | nothing came back within three seconds: a firewall dropped it, or nothing is at that address |
+| name not found | the host name could not be looked up |
+
+It is a spot check, limited to 256 host-and-port pairs at a time, and it only tests TCP.
+
+## Development
+
+```powershell
+.\tests\Run-Tests.ps1
+```
+
+The tests need no framework and never touch a real directory. They start the app with stand-ins for Active Directory and for its dialogs, build its window without showing it, press its buttons and read its controls. A few checks (the script parses, the layout is well-formed, the value and port logic) also run on macOS and Linux; the rest need Windows and are reported as skipped elsewhere.
+
+| Path | What it is |
+| --- | --- |
+| `AD-QuickAdmin.ps1` | the app |
+| `tests/Run-Tests.ps1` | the test suite |
+| `build/Build-Release.ps1` | builds the release zip and its notes into `dist/` |
+| `.github/workflows/` | CI and the release workflow |
+
+**CI.** Every push to `main` and every pull request runs the tests on Windows, with Windows PowerShell 5.1 and with PowerShell 7.
+
+**Releasing.** To cut a release:
+
+1. Raise `$script:AppVersion` near the top of `AD-QuickAdmin.ps1`.
+2. Add a `## <version>` section to `CHANGELOG.md`. It becomes the release notes.
+3. Commit and push to `main`, then start the release in any of these ways:
+
+   - On GitHub, open **Actions**, choose **Release**, press **Run workflow** and run it on `main`. This creates the tag for you.
+   - On GitHub, open **Releases**, press **Draft a new release**, type a new tag such as `v1.1.0` and publish. The workflow attaches the zip and fills in the notes.
+   - From a clone: `git tag v1.1.0` then `git push origin v1.1.0`.
+
+The release workflow first checks that the version is new, then runs the tests, builds `ad-quick-admin-<version>.zip` and publishes it as a GitHub release. A version can be released only once: if the version hasn't been raised since the last release, the run fails at its first step and the existing release is left untouched.
 
 ## Status
 
-Early. The current version - the dark theme, the domain controller picker and the attribute editor - has not yet been run on Windows. Expect rough edges, and try changes on a test account before using it on real ones.
+- The tests build the real window on Windows and exercise every feature against stand-ins for the directory. That checks the app's own logic and layout; it does not check behaviour against a real Active Directory.
+- It has not yet been run against a real directory in its current form. Try changes on a test account first.
 
-**This tool changes real accounts.** Unlocks, password resets and attribute edits take effect in your directory as soon as you confirm them.
+## License
+
+[MIT](LICENSE). Use it, change it and share it freely; keep the copyright notice.

@@ -133,6 +133,39 @@ Test 'generated passwords have the asked length and character classes' {
     True ($plain -match '^[A-Za-z0-9]+$') "no symbols when they are turned off: '$plain'"
 }
 
+. ([scriptblock]::Create((Import-AppFunction 'ConvertTo-HostList', 'ConvertTo-PortList', 'Resolve-PortHost', 'Test-TcpPorts') -join "`n"))
+$script:PortCheckLimit = 256
+$script:PortTimeoutMs = 3000
+
+Test 'host and port lists are read from what is typed' {
+    Equal ((ConvertTo-HostList ' dc01.example.com, 10.0.0.5  dc01.example.com;fileserver ') -join '|') 'dc01.example.com|10.0.0.5|fileserver'
+    Equal ((ConvertTo-PortList '389, 636 3268-3270;389') -join ',') '389,636,3268,3269,3270'
+    Equal (@(ConvertTo-PortList '   ')).Count 0
+    $refused = { param($text) try { [void](ConvertTo-PortList $text); '' } catch { $_.Exception.Message } }
+    True ((& $refused 'ldap') -like "*'ldap' is not a port*") 'words are refused'
+    True ((& $refused '0') -like '*not a valid port*') 'port 0 is refused'
+    True ((& $refused '70000') -like '*not a valid port*') 'ports above 65535 are refused'
+    True ((& $refused '500-400') -like '*not a valid port*') 'a backwards range is refused'
+    True ((& $refused '1-65535') -like '*too wide*') 'a whole-machine sweep is refused'
+}
+Test 'a listening port reads as open and a silent one does not' {
+    $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, 0)
+    $spare = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start(); $spare.Start()
+    $open = $listener.LocalEndpoint.Port
+    $closed = $spare.LocalEndpoint.Port
+    $spare.Stop()                                    # nothing listens there now
+    try {
+        $address = Resolve-PortHost '127.0.0.1'
+        $started = Get-Date
+        $results = @(Test-TcpPorts @(@{ Address = $address; Port = $open }, @{ Address = $address; Port = $closed }) 4000)
+        Equal $results.Count 2
+        Equal $results[0] 'open'
+        True ($results[1] -like 'closed*' -or $results[1] -like 'no answer*') "the silent port is not open: $($results[1])"
+        True (((Get-Date) - $started).TotalSeconds -lt 8) 'both are tried at once, within one timeout'
+    } finally { $listener.Stop() }
+}
+
 # ------------------------------------------------- stand-ins for the directory --
 # Small types shaped like the parts of System.DirectoryServices the app uses.
 Add-Type -TypeDefinition @'
@@ -171,10 +204,14 @@ namespace AdqaTest {
         public int Commits = 0;
         public List<string> Calls = new List<string>();
         public bool FailCommit = false;
+        public bool FailInvoke = false;
         public void CommitChanges() { if (FailCommit) throw new InvalidOperationException("The server is unwilling to process the request."); Commits++; }
         public void RefreshCache() { }
         public void RefreshCache(object names) { }
-        public object Invoke(string method, object[] args) { Calls.Add(method + ":" + string.Join(",", args)); return null; }
+        public object Invoke(string method, object[] args) {
+            if (FailInvoke) throw new InvalidOperationException("Access is denied.");
+            Calls.Add(method + ":" + string.Join(",", args)); return null;
+        }
         public void Dispose() { }
     }
 }
@@ -346,7 +383,7 @@ AppTest 'a search lists matches and opens the only one' {
     True ($ui.ChipPwdText.Text -like 'Password expires *') $ui.ChipPwdText.Text
     True ($ui.TxtMeta.Text -like '*Bad pwd count: 5*OU: OU=Staff,DC=example,DC=com') $ui.TxtMeta.Text
     True $ui.BtnUnlock.IsEnabled 'Unlock is offered for a locked account'
-    Equal (@($ui.LbGroups.ItemsSource) -join ', ') 'Facilities Management, VPN Users'
+    Equal ((@($ui.LbGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Facilities Management, VPN Users'
     Equal $ui.TxtStatus.Text '1 result(s).'
 }
 AppTest 'a search with no match says so' {
@@ -422,6 +459,34 @@ AppTest 'a write the directory refuses is reported, not swallowed' {
     Click $ui.BtnUnlock
     Equal (StatusColour) $Red
     True ($ui.TxtStatus.Text -like '*unwilling to process*') $ui.TxtStatus.Text
+}
+
+AppTest 'the Groups tab takes the account out of the groups selected there' {
+    Load-User 'jrivera'
+    $vpn = 'CN=VPN Users,OU=Groups,DC=example,DC=com'
+    Equal $ui.TxtUserGroupCount.Text '2 group(s).  Ctrl/Shift-click to select several.'
+    True (-not $ui.BtnLeaveGroups.IsEnabled) 'nothing to remove until a group is selected'
+    $ui.LbGroups.SelectedIndex = 1
+    True $ui.BtnLeaveGroups.IsEnabled 'selecting a group offers Remove'
+    $script:Fake.Answer = $false
+    Click $ui.BtnLeaveGroups
+    True (-not $script:Fake.Entries.ContainsKey($vpn)) 'answering No removes nothing'
+    True ($script:Fake.Confirms[0] -like 'Remove jrivera from 1 group(s)?*VPN Users') $script:Fake.Confirms[0]
+
+    $script:Fake.Answer = $true
+    $script:Fake.Jordan.memberOf = @('CN=Facilities Management,OU=Groups,DC=example,DC=com')     # what the directory reports afterwards
+    Click $ui.BtnLeaveGroups
+    Equal ($script:Fake.Entries[$vpn].Calls -join ' | ') "Remove:LDAP://$userDn"
+    Equal ((@($ui.LbGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Facilities Management' 'the list is re-read'
+    Equal $ui.TxtStatus.Text 'jrivera removed from 1 group(s).'
+
+    # a refusal from the directory is reported
+    $ui.LbGroups.SelectedIndex = 0
+    $fm = New-Object AdqaTest.Entry; $fm.FailInvoke = $true
+    $script:Fake.Entries['CN=Facilities Management,OU=Groups,DC=example,DC=com'] = $fm
+    Click $ui.BtnLeaveGroups
+    Equal (StatusColour) $Red
+    True ($ui.TxtStatus.Text -like 'jrivera removed from 0 group(s); 1 failed - Facilities Management:*Access is denied*') $ui.TxtStatus.Text
 }
 
 Write-Host 'Attribute editor'
@@ -692,6 +757,90 @@ AppTest 'people gather in a pending list across searches and are added together'
     Equal $script:Fake.Entries[$groupDn].Commits 3
     Equal $ui.TxtPendingCount.Text 'Pending to add (0)'
     True (-not $ui.BtnAddMembers.IsEnabled) 'the button is off again'
+}
+
+AppTest 'members can be removed from a group, but only direct ones' {
+    Add-Groups
+    $ui.TxtGroupSearch.Text = 'west'; Click $ui.BtnGroupSearch
+    $groupDn = $script:West.distinguishedName
+    True (-not $ui.BtnRemoveMembers.IsEnabled) 'nothing to remove until a member is selected'
+    $sam = Rows $ui.DgMembers | Where-Object { $_.Account -eq 'sokafor' }
+    $jordan = Rows $ui.DgMembers | Where-Object { $_.Account -eq 'jrivera' }
+    # two cells in Sam's row and one in Jordan's: each member counts once
+    foreach ($cell in @(@($sam, 0), @($sam, 1), @($jordan, 0))) {
+        $ui.DgMembers.SelectedCells.Add((New-Object System.Windows.Controls.DataGridCellInfo ($cell[0], $ui.DgMembers.Columns[$cell[1]])))
+    }
+    Equal (@(Get-SelectedMembers | ForEach-Object { $_.Account }) -join ', ') 'sokafor, jrivera'
+    True $ui.BtnRemoveMembers.IsEnabled 'selecting members offers Remove'
+
+    Tick $ui.ChkNested $true                             # reloads the list, nested members included
+    Remove-SelectedMembers @($sam)
+    True ($ui.TxtStatus.Text -like "Untick 'Include nested members' first*") $ui.TxtStatus.Text
+    True (-not $script:Fake.Entries.ContainsKey($groupDn)) 'nothing is removed while nested members are showing'
+    Tick $ui.ChkNested $false
+
+    $script:Fake.Answer = $false
+    Remove-SelectedMembers @($sam, $jordan)
+    True (-not $script:Fake.Entries.ContainsKey($groupDn)) 'answering No removes nobody'
+    True ($script:Fake.Confirms[0] -like "Remove 2 member(s) from 'Sales-West Region folder permissions'?*Sam Okafor, Jordan Rivera") $script:Fake.Confirms[0]
+    $script:Fake.Answer = $true
+    $script:LdapPrefix = 'LDAP://dc03.example.com/'       # as if a DC had been chosen
+    Remove-SelectedMembers @($sam, $jordan)
+    Equal ($script:Fake.Entries[$groupDn].Calls -join ' | ') "Remove:LDAP://dc03.example.com/CN=Sam Okafor,OU=Staff,DC=example,DC=com | Remove:LDAP://dc03.example.com/$userDn"
+    Equal $ui.TxtStatus.Text '2 removed from Sales-West Region folder permissions.'
+    $script:LdapPrefix = 'LDAP://'
+
+    Remove-GroupMember -GroupDn $groupDn -MemberDn 'CN=Ops/Night Shift,OU=Staff,DC=example,DC=com'
+    True ($script:Fake.Entries[$groupDn].Calls[2] -eq 'Remove:LDAP://CN=Ops\/Night Shift,OU=Staff,DC=example,DC=com') "a slash in a name is escaped: $($script:Fake.Entries[$groupDn].Calls[2])"
+}
+
+Write-Host 'Port test'
+AppTest 'the page fills in a sensible start and the presets work' {
+    $ui.NavPorts.IsChecked = $true
+    Equal ('' + $ui.PanelPorts.Visibility) 'Visible'
+    Equal ('' + $ui.PanelUsers.Visibility) 'Collapsed'
+    Equal $ui.TxtPortHosts.Text 'dc02.example.com' 'it starts with the domain controller in use'
+    Equal $ui.TxtPortPorts.Text '53, 88, 135, 389, 445, 464, 636, 3268, 3269'
+    Click $ui.BtnPortsWeb
+    Equal $ui.TxtPortPorts.Text '80, 443'
+    Click $ui.BtnPortsRemote
+    Equal $ui.TxtPortPorts.Text '22, 3389, 5985, 5986'
+    Click $ui.BtnPortsAd
+    Equal $ui.TxtPortPorts.Text '53, 88, 135, 389, 445, 464, 636, 3268, 3269'
+}
+AppTest 'bad input is explained and nothing is tested' {
+    $ui.TxtPortHosts.Text = ''; $ui.TxtPortPorts.Text = '389'
+    Click $ui.BtnPortTest
+    Equal $ui.TxtStatus.Text 'Enter at least one host name or IP address.'
+    $ui.TxtPortHosts.Text = 'dc01.example.com'; $ui.TxtPortPorts.Text = 'ldap'
+    Click $ui.BtnPortTest
+    True ($ui.TxtStatus.Text -like "Port test failed: 'ldap' is not a port*") $ui.TxtStatus.Text
+    $ui.TxtPortPorts.Text = '1-200'
+    $ui.TxtPortHosts.Text = 'a b c'
+    Click $ui.BtnPortTest
+    True ($ui.TxtStatus.Text -like 'That is 600 checks; the limit is 256*') $ui.TxtStatus.Text
+    Equal (Rows $ui.DgPorts).Count 0
+}
+AppTest 'a real test against this machine: open, not open, and a name that does not exist' {
+    $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, 0)
+    $spare = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start(); $spare.Start()
+    $open = $listener.LocalEndpoint.Port; $closed = $spare.LocalEndpoint.Port
+    $spare.Stop()
+    try {
+        $script:PortTimeoutMs = 4000
+        $ui.TxtPortHosts.Text = '127.0.0.1, no-such-host.invalid'
+        $ui.TxtPortPorts.Text = "$open, $closed"
+        Click $ui.BtnPortTest
+        $rows = Rows $ui.DgPorts
+        Equal (($rows | ForEach-Object { "$($_.Host):$($_.Port)" }) -join ' ') "127.0.0.1:$open 127.0.0.1:$closed no-such-host.invalid:$open no-such-host.invalid:$closed"
+        Equal $rows[0].Result 'open'
+        Equal $rows[0].Address '127.0.0.1'
+        True ($rows[1].Result -like 'closed*' -or $rows[1].Result -like 'no answer*') "the silent port: $($rows[1].Result)"
+        Equal $rows[2].Result 'name not found'
+        Equal $rows[3].Result 'name not found'
+        Equal $ui.TxtStatus.Text '1 of 4 open.'
+    } finally { $listener.Stop() }
 }
 
 Write-Host ''

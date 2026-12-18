@@ -8,7 +8,9 @@ The first release.
 
 - **User Lookup**: search by name, username or email; see whether an account is enabled, locked out, and when its password expires; unlock, enable or disable, reset the password, and toggle "must change password at next logon".
 - **Attribute editor**: every attribute an account can have, with the ones you may not change marked read-only. Text, links to other objects, TRUE/FALSE and numbers can be edited; each change is confirmed first.
-- **Group Lookup**: search that matches words anywhere in a group's name; view and export members, optionally including nested ones; combine groups from several searches into one de-duplicated export; add several people to a group at once.
+- **Group Lookup**: search that matches words anywhere in a group's name; view and export members, optionally including nested ones; combine groups from several searches into one de-duplicated export; add several people to a group at once, and remove members.
+- **Group membership from the user side**: the Groups tab of an account can take it out of the groups selected there.
+- **Port Test**: check which TCP ports answer on one or more computers, several at once.
 - **Domain controller**: the title line shows which DC is answering and follows it when Windows switches; a pick-list lets you choose a specific one.
 - **Password Generator**.
 - Dark, terminal-style theme. Talks plain LDAP, so RSAT is not needed.
