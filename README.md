@@ -10,20 +10,22 @@ A standalone PowerShell window for everyday Active Directory admin work, with a 
 
 ## What it does
 
-- **User Lookup** - search by name, username or email; see whether the account is enabled, locked out, and when the password expires; unlock, enable or disable, reset the password, and toggle "must change password at next logon". The Groups tab lists the account's groups and can take it out of them.
+- **User Lookup** - search by name, username or email; see whether the account is enabled, locked out, and when the password expires; unlock, enable or disable, reset the password, and toggle "must change password at next logon". The Groups tab lists the account's groups, takes it out of them, and adds it to others.
 - **Computer Lookup** - search by name, DNS name or description; see whether the computer account is enabled, its operating system, and roughly when it last logged on to the domain; enable or disable it; send it to Port Test. The Groups tab lists its groups, takes it out of them, and adds it to others.
 - **Attribute editor** - on users and computers alike: lists every attribute an account can have (tick "Show unset too" for the empty ones), marks the ones you are not allowed to change, and lets you edit the rest. It asks before writing.
 - **Group Lookup** - search that matches words anywhere in a group's name; view and export members; collect groups from several searches and export one de-duplicated member list; add several people or computers to a group at once; remove members.
+- **Browse OUs** - the directory's containers as a tree, the way AD Users and Computers shows them, with the users, computers and groups of the selected one beside it. Opening one of those takes you to its page.
 - **Domain controller** - the title line shows which DC is answering and follows it if Windows switches to another. "change" lists every DC in the domain so you can pick one.
 - **Port Test** - checks which TCP ports answer on one or more computers, all at once, like `Test-NetConnection` for a list.
-- **Network Adapters** - shows how this computer's adapters are set up, and opens Windows' Network Connections window with administrator rights so you can change them.
+- **Network Adapters** - shows how this computer's adapters are set up, and changes them with administrator rights: DHCP or a fixed address, mask, gateway and DNS servers, and switching an adapter off and on.
 - **Password Generator**.
 
 | | |
 | --- | --- |
 | ![Computer Lookup](docs/computers.png) | ![Group Lookup](docs/groups.png) |
 | ![Editing an attribute](docs/attribute-editor.png) | ![Choosing a domain controller](docs/dc-picker.png) |
-| ![Port Test](docs/port-test.png) | ![Network Adapters](docs/network-adapters.png) |
+| ![Browse OUs](docs/browse-ous.png) | ![Port Test](docs/port-test.png) |
+| ![Network Adapters](docs/network-adapters.png) | ![IP settings](docs/network-settings.png) |
 
 ## Get it
 
@@ -107,7 +109,7 @@ To use PowerShell 7 instead, replace the first part of the target with `"C:\Prog
 - Ctrl-click or Shift-click selects several rows.
 - Double-click adds a group to the combine list, adds a person to the pending list, or opens an attribute for editing.
 - Anything that changes the directory asks first, except unlocking and enabling an account.
-- Drag the thin line between two panes to resize them: the sidebar, and the list and details on the User, Computer and Group pages.
+- Drag the thin line between two panes to resize them: the sidebar, and the two halves of the User, Computer, Group and Browse OUs pages.
 - The line at the bottom reports what just happened; errors from the directory appear there in red.
 
 **This tool changes real accounts.** Unlocks, password resets, attribute edits and group changes take effect in your directory as soon as you confirm them.
@@ -120,11 +122,23 @@ Search for part of a computer's name, the start of its DNS name, or a word from 
 - **Disable** / **Enable** switches the computer account off and on. A disabled computer cannot log on to the domain.
 - **Test Ports** opens Port Test with the computer filled in.
 - **Attributes** is the same editor as on User Lookup.
-- **Groups** lists the groups the computer is in. Select some and press **Remove from Selected** to take it out of them. To add it to groups, type part of a group's name in the box underneath, press **Find Groups**, select the ones you want and press **Add to Selected**.
+- **Groups** works as described under [Groups of a user or computer](#groups-of-a-user-or-computer).
 
 Computers can also be added from the group's side: on Group Lookup, the search under **Add Members** finds computers as well as people.
 
-The list shows the groups the computer was put in. Its primary group (normally Domain Computers) is not listed, the same as for users.
+### Groups of a user or computer
+
+The Groups tab on User Lookup and on Computer Lookup lists the groups the account is in.
+
+- The **primary group** (normally Domain Users or Domain Computers) is listed first and marked. The directory keeps it apart from the other memberships, and it cannot be removed here.
+- To take the account out of groups, select them and press **Remove from Selected**.
+- To add it to groups, type part of a group's name in **Add to groups**, press **Find**, select the ones you want in the list that appears, and press **Add**.
+
+### Browse OUs
+
+The tree starts at the domain. Press **+** to open a container; what is inside is read from the directory at that moment. Selecting a container lists the users, computers, groups and contacts directly in it, with disabled accounts marked. The filter box narrows that list by name, account, description or type.
+
+Double-click a user, computer or group (or select it and press **Open**) to go to its page with it loaded. Containers that AD Users and Computers hides unless "Advanced Features" is on are hidden here too. The page is for finding things; it does not move or create objects.
 
 ### Editing attributes
 
@@ -155,12 +169,18 @@ It is a spot check, limited to 256 host-and-port pairs at a time, and it only te
 
 ### Network Adapters
 
-The table shows each adapter on the computer the app is running on: whether it is connected, its IPv4 address, gateway, DNS servers, whether those come from DHCP or were set by hand, and its MAC address. Adapters that are switched off (disabled) are not in the table; Windows does not report them here.
+The table shows each adapter on the computer the app is running on: whether it is connected, its IPv4 address, gateway, DNS servers, whether those come from DHCP or were set by hand, and its MAC address. Adapters that are switched off are listed as disabled.
 
-**Open Network Connections as Administrator** starts the classic Network Connections window (`ncpa.cpl`) with administrator rights. Right-click an adapter there for Properties, Status, Disable and the rest.
+Select an adapter, then:
 
-- If the app is already running as administrator (for example from a [shortcut](#pin-it-to-the-taskbar) with "Run as administrator" ticked), the window opens straight away.
-- Otherwise Windows asks for approval first, or for an administrator's name and password if your own account is not one.
+- **Change IP Settings** (or double-click) opens its IPv4 settings: automatic (DHCP) or a fixed address with mask and gateway, and automatic or typed-in DNS servers. **Apply** shows the exact `netsh` commands it is about to run and asks before running them.
+- **Disable** / **Enable** switches the adapter off or on.
+
+Both need administrator rights. If the app is already running as administrator (for example from a [shortcut](#pin-it-to-the-taskbar) with "Run as administrator" ticked) they apply straight away; otherwise Windows asks for approval, or for an administrator's name and password, when you apply.
+
+**Why not just open Windows' own window?** Network Connections (`ncpa.cpl`) opens only for the account that is signed in to the desktop. Started as a separate administrator account, Windows refuses it with "You do not have permission to open the Network Connections folder". So the changes are made with `netsh`, which only needs administrator rights. **Open Network Connections** is still there for when the app is running as the signed-in account; it tells you when it is not.
+
+Changing or disabling the adapter the computer is using can drop its connection, including the one to the domain controller.
 
 ## Development
 
@@ -202,7 +222,7 @@ The release workflow first checks that the version is new, then runs the tests, 
 ## Status
 
 - The tests build the real window on Windows and exercise every feature against stand-ins for the directory. That checks the app's own logic and layout; it does not check behaviour against a real Active Directory.
-- The button that opens Network Connections is tested up to the point of asking Windows to start it; what Windows then does with the administrator prompt is not something the tests can see.
+- Changing an adapter is tested up to the `netsh` commands it would run, and CI checks that `netsh` really runs and its output comes back. No test changes a real adapter, and none can see Windows' administrator prompt.
 - Try changes on a test account first.
 
 ## License

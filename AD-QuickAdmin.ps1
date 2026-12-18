@@ -92,16 +92,94 @@ function Get-SavePath {
 
 function Set-ClipboardText { param([string]$Text) [System.Windows.Clipboard]::SetText($Text) }
 
+function Start-Program {
+    # Starts a program the ordinary way, as the account this app is running as.
+    param([string]$File, [string]$Arguments)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $File
+    $psi.Arguments = $Arguments
+    $psi.UseShellExecute = $true
+    [void][System.Diagnostics.Process]::Start($psi)
+}
+
 function Start-AdminProcess {
-    # Starts a program with administrator rights. Windows asks for approval (or
-    # for an administrator's name and password) unless this app already has them.
+    # Starts a program with administrator rights, out of sight, and waits for it
+    # to finish. Windows asks for approval (or for an administrator's name and
+    # password) unless this app already has those rights.
     param([string]$File, [string]$Arguments)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $File
     $psi.Arguments = $Arguments
     $psi.UseShellExecute = $true
     $psi.Verb = 'runas'
-    [void][System.Diagnostics.Process]::Start($psi)
+    $psi.WindowStyle = 'Hidden'
+    $started = [System.Diagnostics.Process]::Start($psi)
+    if ($started) { $started.WaitForExit() }
+}
+
+function Get-AppUser {
+    # The account this app is running as, as DOMAIN\name.
+    try { [System.Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { "$env:USERDOMAIN\$env:USERNAME" }
+}
+
+function Get-DesktopUser {
+    # The account signed in to this Windows session (the owner of its desktop),
+    # as DOMAIN\name, or '' when that cannot be told.
+    try {
+        $session = [System.Diagnostics.Process]::GetCurrentProcess().SessionId
+        foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction Stop)) {
+            if ($p.SessionId -ne $session) { continue }
+            $owner = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction Stop
+            if ($owner.User) { return "$($owner.Domain)\$($owner.User)" }
+        }
+    } catch { }
+    ''
+}
+
+function Get-DisabledAdapters {
+    # Network adapters that are switched off. The ordinary adapter list leaves
+    # them out, so they are asked for separately. Returns Name, Device, Mac.
+    try {
+        @(Get-NetAdapter -ErrorAction Stop | Where-Object { "$($_.Status)" -eq 'Disabled' } | ForEach-Object {
+            [pscustomobject]@{ Name = [string]$_.Name; Device = [string]$_.InterfaceDescription; Mac = [string]$_.MacAddress }
+        })
+    } catch { @() }
+}
+
+function Get-LocalAdapters { Get-NetAdapterRows }      # this computer's adapters (see Get-NetAdapterRows)
+
+function Invoke-Netsh {
+    # Runs netsh with administrator rights, once for each line of arguments, and
+    # returns everything it printed. When this app already has those rights the
+    # commands run directly; otherwise Windows asks once and runs them all.
+    param([string[]]$Commands)
+    $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
+    if (Test-IsElevated) {
+        $text = ''
+        foreach ($c in $Commands) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $netsh
+            $psi.Arguments = $c
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $run = [System.Diagnostics.Process]::Start($psi)
+            $text += $run.StandardOutput.ReadToEnd() + $run.StandardError.ReadToEnd()
+            $run.WaitForExit()
+        }
+        return $text
+    }
+    # Not an administrator: the commands go on one command line, fixed at the
+    # moment Windows asks for approval, and their output comes back in a file.
+    $out = Join-Path ([System.IO.Path]::GetTempPath()) ('adqa-' + [guid]::NewGuid().ToString('N') + '.out')
+    $chain = (@($Commands) | ForEach-Object { "`"$netsh`" $_ >> `"$out`" 2>&1" }) -join ' & '
+    try {
+        Start-AdminProcess -File (Join-Path $env:SystemRoot 'System32\cmd.exe') -Arguments "/c `"$chain`""
+        if (Test-Path -LiteralPath $out) { return [System.IO.File]::ReadAllText($out) }
+        ''
+    }
+    finally { Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue }
 }
 
 function Test-IsElevated {
@@ -147,7 +225,7 @@ catch {
 $xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="AD Quick Admin" Height="760" Width="1160" MinHeight="520" MinWidth="940"
+        Title="AD Quick Admin" Height="760" Width="1160" MinHeight="600" MinWidth="940"
         WindowStartupLocation="CenterScreen"
         Background="#14161B" Foreground="#D8DBE2"
         FontFamily="JetBrains Mono, Cascadia Mono, Cascadia Code, Consolas, Courier New" FontSize="13"
@@ -521,6 +599,68 @@ $xaml = @'
       </Setter>
     </Style>
 
+    <!-- the tree of containers: plain rows, + and - to open and close, reverse video for the selected one -->
+    <Style TargetType="TreeView">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style TargetType="TreeViewItem">
+      <Setter Property="Foreground" Value="{StaticResource Text}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TreeViewItem">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="18"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+              </Grid.RowDefinitions>
+              <ToggleButton x:Name="Expander" ClickMode="Press" Focusable="False"
+                            IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}">
+                <ToggleButton.Template>
+                  <ControlTemplate TargetType="ToggleButton">
+                    <Border Background="Transparent" Width="18">
+                      <TextBlock x:Name="mark" Text="+" Foreground="{StaticResource Dim}"
+                                 HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                      <Trigger Property="IsChecked" Value="True">
+                        <Setter TargetName="mark" Property="Text" Value="-"/>
+                      </Trigger>
+                    </ControlTemplate.Triggers>
+                  </ControlTemplate>
+                </ToggleButton.Template>
+              </ToggleButton>
+              <Border x:Name="bd" Grid.Column="1" Padding="6,2" Background="Transparent" HorizontalAlignment="Left">
+                <ContentPresenter x:Name="PART_Header" ContentSource="Header"/>
+              </Border>
+              <ItemsPresenter x:Name="ItemsHost" Grid.Row="1" Grid.Column="1" Visibility="Collapsed"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsExpanded" Value="True">
+                <Setter TargetName="ItemsHost" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="HasItems" Value="False">
+                <Setter TargetName="Expander" Property="Visibility" Value="Hidden"/>
+              </Trigger>
+              <Trigger SourceName="bd" Property="IsMouseOver" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="{StaticResource BgAlt}"/>
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="bd" Property="Background" Value="{StaticResource Text}"/>
+                <Setter Property="Foreground" Value="{StaticResource Dark}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <!-- slim dark scroll bars -->
     <Style x:Key="ScrollThumb" TargetType="Thumb">
       <Setter Property="Template">
@@ -633,6 +773,7 @@ $xaml = @'
         <RadioButton x:Name="NavUsers" Style="{StaticResource NavItem}" IsChecked="True" Content="User Lookup"/>
         <RadioButton x:Name="NavComputers" Style="{StaticResource NavItem}" Content="Computer Lookup"/>
         <RadioButton x:Name="NavGroups" Style="{StaticResource NavItem}" Content="Group Lookup"/>
+        <RadioButton x:Name="NavTree" Style="{StaticResource NavItem}" Content="Browse OUs"/>
         <!-- a labelled rule, like the zones in a terminal sidebar -->
         <DockPanel Margin="16,16,0,6">
           <Border DockPanel.Dock="Left" Width="16" Height="1" Background="{StaticResource Dim}"
@@ -750,7 +891,7 @@ $xaml = @'
                 </StackPanel>
               </Border>
 
-              <TabControl Grid.Row="5" Margin="0,8,0,0">
+              <TabControl x:Name="TabsUser" Grid.Row="5" Margin="0,8,0,0">
                 <TabItem Header="Attributes">
                   <DockPanel Margin="0,10,0,0">
                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
@@ -775,16 +916,39 @@ $xaml = @'
                   </DockPanel>
                 </TabItem>
                 <TabItem Header="Groups">
-                  <DockPanel Margin="0,10,0,0">
-                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8" LastChildFill="False">
+                  <!-- the list keeps a minimum height, so the box underneath can never squeeze it away -->
+                  <Grid Margin="0,10,0,0">
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto"/>
+                      <RowDefinition Height="*" MinHeight="72"/>
+                      <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8" LastChildFill="False">
                       <Button x:Name="BtnLeaveGroups" DockPanel.Dock="Right" Style="{StaticResource BtnDanger}"
                               Content="Remove from Selected" IsEnabled="False"/>
                       <TextBlock x:Name="TxtUserGroupCount" DockPanel.Dock="Left" Text="" VerticalAlignment="Center"
                                  Foreground="{StaticResource Dim}"/>
                     </DockPanel>
-                    <ListBox x:Name="LbGroups" FontSize="12" SelectionMode="Extended" DisplayMemberPath="Name"
+                    <ListBox Grid.Row="1" x:Name="LbGroups" FontSize="12" SelectionMode="Extended" DisplayMemberPath="Name"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
-                  </DockPanel>
+                    <!-- add to groups: find them, select them, add. The results appear once there are some. -->
+                    <Border Grid.Row="2" Style="{StaticResource Well}" Padding="10" Margin="0,8,0,0">
+                      <StackPanel>
+                        <DockPanel>
+                          <Button x:Name="BtnUserJoinGroups" DockPanel.Dock="Right" Style="{StaticResource Btn}"
+                                  Content="Add" Margin="8,0,0,0" IsEnabled="False"/>
+                          <Button x:Name="BtnUserGroupSearch" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}"
+                                  Content="Find" Margin="8,0,0,0"/>
+                          <TextBlock DockPanel.Dock="Left" Text="Add to groups:" Style="{StaticResource Heading}"
+                                     VerticalAlignment="Center" Margin="0,0,10,0"/>
+                          <TextBox x:Name="TxtUserGroupSearch" Style="{StaticResource Input}"/>
+                        </DockPanel>
+                        <ListBox x:Name="LbUserGroupResults" MaxHeight="92" Margin="0,8,0,0" FontSize="12"
+                                 SelectionMode="Extended" DisplayMemberPath="Name" Visibility="Collapsed"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+                      </StackPanel>
+                    </Border>
+                  </Grid>
                 </TabItem>
               </TabControl>
             </Grid>
@@ -903,33 +1067,39 @@ $xaml = @'
                   </DockPanel>
                 </TabItem>
                 <TabItem Header="Groups">
-                  <DockPanel Margin="0,10,0,0">
-                    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8" LastChildFill="False">
+                  <!-- the list keeps a minimum height, so the box underneath can never squeeze it away -->
+                  <Grid Margin="0,10,0,0">
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto"/>
+                      <RowDefinition Height="*" MinHeight="72"/>
+                      <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8" LastChildFill="False">
                       <Button x:Name="BtnCompLeaveGroups" DockPanel.Dock="Right" Style="{StaticResource BtnDanger}"
                               Content="Remove from Selected" IsEnabled="False"/>
                       <TextBlock x:Name="TxtCompGroupCount" DockPanel.Dock="Left" Text="" VerticalAlignment="Center"
                                  Foreground="{StaticResource Dim}"/>
                     </DockPanel>
-                    <!-- add the computer to groups: find them, select them, add -->
-                    <Border DockPanel.Dock="Bottom" Style="{StaticResource Well}" Padding="12" Margin="0,8,0,0">
-                      <DockPanel>
-                        <TextBlock DockPanel.Dock="Top" Text="Add to groups" Style="{StaticResource Heading}"
-                                   Margin="0,0,0,8"/>
-                        <DockPanel DockPanel.Dock="Top">
+                    <ListBox Grid.Row="1" x:Name="LbCompGroups" FontSize="12" SelectionMode="Extended" DisplayMemberPath="Name"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
+                    <!-- add to groups: find them, select them, add. The results appear once there are some. -->
+                    <Border Grid.Row="2" Style="{StaticResource Well}" Padding="10" Margin="0,8,0,0">
+                      <StackPanel>
+                        <DockPanel>
                           <Button x:Name="BtnCompJoinGroups" DockPanel.Dock="Right" Style="{StaticResource Btn}"
-                                  Content="Add to Selected" Margin="8,0,0,0" IsEnabled="False"/>
+                                  Content="Add" Margin="8,0,0,0" IsEnabled="False"/>
                           <Button x:Name="BtnCompGroupSearch" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}"
-                                  Content="Find Groups" Margin="8,0,0,0"/>
+                                  Content="Find" Margin="8,0,0,0"/>
+                          <TextBlock DockPanel.Dock="Left" Text="Add to groups:" Style="{StaticResource Heading}"
+                                     VerticalAlignment="Center" Margin="0,0,10,0"/>
                           <TextBox x:Name="TxtCompGroupSearch" Style="{StaticResource Input}"/>
                         </DockPanel>
-                        <ListBox x:Name="LbCompGroupResults" Height="92" Margin="0,8,0,0" FontSize="12"
-                                 SelectionMode="Extended" DisplayMemberPath="Name"
+                        <ListBox x:Name="LbCompGroupResults" MaxHeight="92" Margin="0,8,0,0" FontSize="12"
+                                 SelectionMode="Extended" DisplayMemberPath="Name" Visibility="Collapsed"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
-                      </DockPanel>
+                      </StackPanel>
                     </Border>
-                    <ListBox x:Name="LbCompGroups" FontSize="12" SelectionMode="Extended" DisplayMemberPath="Name"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
-                  </DockPanel>
+                  </Grid>
                 </TabItem>
               </TabControl>
             </Grid>
@@ -1117,6 +1287,59 @@ $xaml = @'
         </Grid>
       </Grid>
 
+      <!-- OU TREE PANEL: containers on the left, what is in the selected one on the right -->
+      <Grid x:Name="PanelTree" Grid.Column="2" Margin="18,12,18,10" Visibility="Collapsed">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="300" MinWidth="160"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*" MinWidth="360"/>
+        </Grid.ColumnDefinitions>
+        <GridSplitter x:Name="SplitTree" Grid.Column="1" Style="{StaticResource PaneSplitter}" Margin="6,0"/>
+
+        <DockPanel Grid.Column="0">
+          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6" LastChildFill="False">
+            <Button x:Name="BtnTreeReload" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Content="Reload"
+                    Padding="8,2" FontSize="12"/>
+            <TextBlock DockPanel.Dock="Left" Text="Organizational units" Style="{StaticResource Heading}"
+                       VerticalAlignment="Center"/>
+          </DockPanel>
+          <TreeView x:Name="TvOus" ScrollViewer.HorizontalScrollBarVisibility="Auto"/>
+        </DockPanel>
+
+        <Grid Grid.Column="2">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <StackPanel Grid.Row="0">
+            <TextBlock x:Name="TxtOuName" Text="Select a container on the left." FontSize="15" FontWeight="Bold"
+                       TextWrapping="Wrap"/>
+            <TextBlock x:Name="TxtOuDn" Text="" Foreground="{StaticResource Dim}" FontSize="12" TextWrapping="Wrap"
+                       Margin="0,2,0,0"/>
+          </StackPanel>
+          <DockPanel Grid.Row="1" Margin="0,10,0,8">
+            <Button x:Name="BtnOuOpen" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Open"
+                    Margin="12,0,0,0" IsEnabled="False"/>
+            <TextBlock x:Name="TxtOuCount" DockPanel.Dock="Right" Text="" Foreground="{StaticResource Dim}"
+                       VerticalAlignment="Center" Margin="14,0,0,0"/>
+            <TextBlock DockPanel.Dock="Left" Text="Filter:" Foreground="{StaticResource Dim}"
+                       VerticalAlignment="Center" Margin="0,0,10,0"/>
+            <TextBox x:Name="TxtOuFilter" Style="{StaticResource Input}"/>
+          </DockPanel>
+          <DataGrid x:Name="DgOu" Grid.Row="2" AutoGenerateColumns="False" IsReadOnly="True"
+                    CanUserAddRows="False" FontSize="12" SelectionUnit="FullRow" SelectionMode="Single">
+            <DataGrid.Columns>
+              <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="3*" MinWidth="110"
+                                  ElementStyle="{StaticResource CellName}"/>
+              <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="130"/>
+              <DataGridTextColumn Header="Account" Binding="{Binding Account}" Width="2*" MinWidth="90"/>
+              <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="3*" MinWidth="90"/>
+            </DataGrid.Columns>
+          </DataGrid>
+        </Grid>
+      </Grid>
+
       <!-- PORT TEST PANEL -->
       <Grid x:Name="PanelPorts" Grid.Column="2" Margin="18,12,18,10" Visibility="Collapsed">
         <Grid.RowDefinitions>
@@ -1179,18 +1402,22 @@ $xaml = @'
         </Grid.RowDefinitions>
         <StackPanel Grid.Row="0">
           <TextBlock Text="Network Adapters" FontSize="15" FontWeight="Bold"/>
-          <TextBlock Text="The adapters on this computer. To change one, open Windows' Network Connections with administrator rights."
+          <TextBlock Text="The adapters on this computer. Select one to change its IPv4 settings or to switch it off or on; that needs administrator rights."
                      Foreground="{StaticResource Dim}" Margin="0,2,0,12" TextWrapping="Wrap"/>
         </StackPanel>
         <WrapPanel Grid.Row="1" Margin="0,0,0,12">
-          <Button x:Name="BtnNetOpen" Style="{StaticResource Btn}" Content="Open Network Connections as Administrator"
-                  Margin="0,0,8,6"/>
-          <Button x:Name="BtnNetRefresh" Style="{StaticResource BtnGhost}" Content="Refresh" Margin="0,0,14,6"/>
+          <Button x:Name="BtnNetEdit" Style="{StaticResource Btn}" Content="Change IP Settings" Margin="0,0,8,6"
+                  IsEnabled="False"/>
+          <Button x:Name="BtnNetToggle" Style="{StaticResource BtnGhost}" Content="Disable" Margin="0,0,8,6"
+                  IsEnabled="False"/>
+          <Button x:Name="BtnNetRefresh" Style="{StaticResource BtnGhost}" Content="Refresh" Margin="0,0,8,6"/>
+          <Button x:Name="BtnNetOpen" Style="{StaticResource BtnGhost}" Content="Open Network Connections"
+                  Margin="0,0,14,6"/>
           <TextBlock x:Name="TxtNetNote" Text="" Foreground="{StaticResource Dim}" VerticalAlignment="Center"
                      Margin="0,0,0,6" TextWrapping="Wrap"/>
         </WrapPanel>
         <DataGrid x:Name="DgNet" Grid.Row="2" AutoGenerateColumns="False" IsReadOnly="True"
-                  CanUserAddRows="False" FontSize="12" SelectionUnit="Cell">
+                  CanUserAddRows="False" FontSize="12" SelectionUnit="FullRow" SelectionMode="Single">
           <DataGrid.Columns>
             <DataGridTextColumn Header="Adapter" Binding="{Binding Name}" Width="10*" MinWidth="84"
                                 ElementStyle="{StaticResource CellName}"/>
@@ -1291,6 +1518,47 @@ $xaml = @'
                   Content="Clear Value"/>
           <Button x:Name="BtnAttrCancel" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Content="Cancel"/>
           <Button x:Name="BtnAttrSave" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Save"
+                  Margin="0,0,8,0"/>
+        </DockPanel>
+      </StackPanel>
+    </Border>
+
+    <!-- IP SETTINGS: laid over the page when an adapter is opened for changing -->
+    <Border x:Name="NetEditor" Grid.Row="2" Visibility="Collapsed" Panel.ZIndex="10"
+            HorizontalAlignment="Center" VerticalAlignment="Center" Width="560"
+            Background="{StaticResource BgDeep}" BorderBrush="{StaticResource Cyan}" BorderThickness="1"
+            Padding="14">
+      <StackPanel>
+        <TextBlock x:Name="TxtNetEditName" Text="" Style="{StaticResource Heading}"/>
+        <TextBlock Text="IPv4 settings of this adapter. Apply changes them on this computer straight away."
+                   Foreground="{StaticResource Dim}" Margin="0,2,0,12" TextWrapping="Wrap"/>
+        <CheckBox x:Name="ChkNetDhcp" Content="Get the address automatically (DHCP)"/>
+        <DockPanel Margin="0,8,0,0">
+          <TextBlock DockPanel.Dock="Left" Text="IP address:" Width="150" VerticalAlignment="Center"/>
+          <TextBox x:Name="TxtNetIp" Style="{StaticResource Input}"/>
+        </DockPanel>
+        <DockPanel Margin="0,6,0,0">
+          <TextBlock DockPanel.Dock="Left" Text="Subnet mask:" Width="150" VerticalAlignment="Center"/>
+          <TextBox x:Name="TxtNetMask" Style="{StaticResource Input}"/>
+        </DockPanel>
+        <DockPanel Margin="0,6,0,0">
+          <TextBlock DockPanel.Dock="Left" Text="Default gateway:" Width="150" VerticalAlignment="Center"/>
+          <TextBox x:Name="TxtNetGw" Style="{StaticResource Input}"/>
+        </DockPanel>
+        <CheckBox x:Name="ChkNetDnsAuto" Content="Get DNS servers automatically" Margin="0,16,0,0"/>
+        <DockPanel Margin="0,8,0,0">
+          <TextBlock DockPanel.Dock="Left" Text="Preferred DNS:" Width="150" VerticalAlignment="Center"/>
+          <TextBox x:Name="TxtNetDns1" Style="{StaticResource Input}"/>
+        </DockPanel>
+        <DockPanel Margin="0,6,0,0">
+          <TextBlock DockPanel.Dock="Left" Text="Alternate DNS:" Width="150" VerticalAlignment="Center"/>
+          <TextBox x:Name="TxtNetDns2" Style="{StaticResource Input}"/>
+        </DockPanel>
+        <TextBlock Text="The mask can be written as 255.255.255.0 or as a prefix length such as 24. Leave the gateway empty for none."
+                   Foreground="{StaticResource Dim}" FontSize="12" Margin="0,10,0,0" TextWrapping="Wrap"/>
+        <DockPanel Margin="0,12,0,0" LastChildFill="False">
+          <Button x:Name="BtnNetCancel" DockPanel.Dock="Right" Style="{StaticResource BtnGhost}" Content="Cancel"/>
+          <Button x:Name="BtnNetApply" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Apply"
                   Margin="0,0,8,0"/>
         </DockPanel>
       </StackPanel>
@@ -1596,6 +1864,41 @@ function Get-DnName {
     ($parts[0] -replace '^[^=]+=', '') -replace '\\(.)', '$1'
 }
 
+# ------------------------------------------------------------ member of what --
+function Get-PrimaryGroup {
+    # An account's primary group (Domain Users, Domain Computers ...). It is a
+    # member of that one too, but the directory does not list it in memberOf:
+    # it stores only the group's number, which is combined with the domain part
+    # of the account's own SID to find the group.
+    param($Result)
+    try {
+        $rid = Get-Prop $Result 'primarygroupid'
+        $sid = Get-Prop $Result 'objectsid'
+        if ($null -eq $rid -or -not ($sid -is [byte[]])) { return $null }
+        $own = (New-Object System.Security.Principal.SecurityIdentifier ($sid, 0)).Value
+        $groupSid = ($own -replace '-\d+$', '') + "-$rid"
+        $g = (New-Searcher -Filter "(&(objectCategory=group)(objectSid=$groupSid))" -Props @('name', 'distinguishedname')).FindOne()
+        if (-not $g) { return $null }
+        [pscustomobject]@{ Name = "$(Get-Prop $g 'name')  (primary group)"; Dn = [string](Get-Prop $g 'distinguishedname'); Primary = $true }
+    }
+    catch { $null }
+}
+
+function Get-MemberOfList {
+    # The groups an account is in: its primary group first, then the ones the
+    # directory lists, by name.
+    param($Result)
+    $groups = @()
+    if ($Result.Properties.Contains('memberof')) {
+        $groups = @($Result.Properties['memberof'] | ForEach-Object {
+            [pscustomobject]@{ Name = (Get-DnName "$_"); Dn = "$_"; Primary = $false }
+        } | Sort-Object Name)
+    }
+    $primary = Get-PrimaryGroup $Result
+    if ($primary) { $groups = @($primary) + $groups }
+    $groups
+}
+
 # ----------------------------------------------------------- attribute rows --
 function Get-AttrRows {
     # Every attribute an object may have, the way the Attribute Editor in AD
@@ -1705,12 +2008,7 @@ function Load-User {
         Update-AttrGrid
 
         # groups
-        $groups = @()
-        if ($r.Properties.Contains('memberof')) {
-            $groups = @($r.Properties['memberof'] | ForEach-Object {
-                [pscustomobject]@{ Name = (Get-DnName "$_"); Dn = "$_" }
-            } | Sort-Object Name)
-        }
+        $groups = @(Get-MemberOfList $r)
         $ui.LbGroups.ItemsSource = $groups
         $ui.TxtUserGroupCount.Text = "$($groups.Count) group(s)"
         $ui.BtnLeaveGroups.IsEnabled = $false
@@ -2241,27 +2539,100 @@ function Remove-SelectedMembers {
 $ui.DgMembers.Add_SelectedCellsChanged({ $ui.BtnRemoveMembers.IsEnabled = (@(Get-SelectedMembers).Count -gt 0) })
 $ui.BtnRemoveMembers.Add_Click({ Remove-SelectedMembers (Get-SelectedMembers) })
 
-# user page, Groups tab: take the account out of the groups selected there
-function Remove-UserFromGroups {
-    param($Groups)
-    $groups = @($Groups)
-    if (-not $script:CurrentDn -or $groups.Count -eq 0) { return }
+# Groups tab of User Lookup and of Computer Lookup: the same list, the same
+# Remove button and the same "Add to groups" row, told apart by $Kind.
+function Get-GroupsPage {
+    param([string]$Kind = 'User')
+    if ($Kind -eq 'Computer') {
+        return @{ Kind = 'Computer'; Dn = $script:CompDn; Label = $script:CompName
+                  Search = $ui.TxtCompGroupSearch; Results = $ui.LbCompGroupResults; Join = $ui.BtnCompJoinGroups }
+    }
+    @{ Kind = 'User'; Dn = $script:CurrentDn; Label = $script:CurrentSam
+       Search = $ui.TxtUserGroupSearch; Results = $ui.LbUserGroupResults; Join = $ui.BtnUserJoinGroups }
+}
+
+function Update-GroupsPage {
+    # Shows the account again as the directory now has it.
+    param([string]$Kind)
+    if ($Kind -eq 'Computer') { Load-Computer $script:CompDn } else { Load-User $script:CurrentSam }
+}
+
+function Remove-MemberFromGroups {
+    # Takes the account out of the groups selected in its list.
+    param($Groups, [string]$Kind = 'User')
+    $page = Get-GroupsPage $Kind
+    $picked = @($Groups)
+    if (-not $page.Dn -or $picked.Count -eq 0) { return }
+    $name = $page.Label
+    $groups = @($picked | Where-Object { -not $_.Primary })
+    if ($groups.Count -eq 0) {
+        Set-Status "That is $name's primary group, which cannot be removed here. Give the account another primary group first, in AD Users and Computers." 'error'
+        return
+    }
     $names = ($groups | Select-Object -First 8 | ForEach-Object { $_.Name }) -join ', '
     if ($groups.Count -gt 8) { $names += ", and $($groups.Count - 8) more" }
-    if (-not (Confirm-Action -Text "Remove $($script:CurrentSam) from $($groups.Count) group(s)?`n`n$names" -Title 'Confirm' -Icon 'Warning')) { return }
+    if (-not (Confirm-Action -Text "Remove $name from $($groups.Count) group(s)?`n`n$names" -Title 'Confirm' -Icon 'Warning')) { return }
     $removed = 0; $failed = @()
     foreach ($g in $groups) {
-        try { Remove-GroupMember -GroupDn $g.Dn -MemberDn $script:CurrentDn; $removed++ }
+        try { Remove-GroupMember -GroupDn $g.Dn -MemberDn $page.Dn; $removed++ }
         catch { $failed += "$($g.Name): $($_.Exception.Message)" }
     }
-    $sam = $script:CurrentSam
-    Load-User $sam
-    if ($failed.Count) { Set-Status "$sam removed from $removed group(s); $($failed.Count) failed - $($failed[0])" 'error' }
-    else { Set-Status "$sam removed from $removed group(s)." 'ok' }
+    Update-GroupsPage $Kind
+    if ($failed.Count) { Set-Status "$name removed from $removed group(s); $($failed.Count) failed - $($failed[0])" 'error' }
+    else { Set-Status "$name removed from $removed group(s)." 'ok' }
+}
+
+function Invoke-MemberGroupSearch {
+    # Finds groups to add the account to; they are listed under the search box.
+    param([string]$Kind = 'User')
+    $page = Get-GroupsPage $Kind
+    $q = $page.Search.Text.Trim()
+    if (-not $q) { return }
+    try {
+        Set-Status "Searching groups for '$q'..."
+        $results = @(Find-Groups $q)
+        $page.Results.ItemsSource = $results
+        $page.Results.Visibility = if ($results.Count) { 'Visible' } else { 'Collapsed' }
+        $page.Join.IsEnabled = $false
+        if ($results.Count) { Set-Status "$($results.Count) group(s) found. Select the ones to add $($page.Label) to, then press Add." 'ok' }
+        else { Set-Status "No group matches '$q'." 'ok' }
+    }
+    catch { Set-Status "Group search failed: $($_.Exception.Message)" 'error' }
+}
+
+function Add-MemberToGroups {
+    # Puts the account into the groups selected among the search results.
+    param($Groups, [string]$Kind = 'User')
+    $page = Get-GroupsPage $Kind
+    $groups = @($Groups)
+    if (-not $page.Dn -or $groups.Count -eq 0) { return }
+    $name = $page.Label
+    $names = ($groups | Select-Object -First 8 | ForEach-Object { $_.Name }) -join ', '
+    if ($groups.Count -gt 8) { $names += ", and $($groups.Count - 8) more" }
+    if (-not (Confirm-Action -Text "Add $name to $($groups.Count) group(s)?`n`n$names" -Title 'Confirm' -Icon 'Question')) { return }
+    $added = 0; $failed = @()
+    foreach ($g in $groups) {
+        try { Add-GroupMember -GroupDn $g.Dn -MemberDn $page.Dn; $added++ }
+        catch { $failed += "$($g.Name): $($_.Exception.Message)" }
+    }
+    Update-GroupsPage $Kind
+    if ($failed.Count) { Set-Status "$name added to $added group(s); $($failed.Count) failed (it may already be a member) - $($failed[0])" 'error' }
+    else { Set-Status "$name added to $added group(s)." 'ok' }
 }
 
 $ui.LbGroups.Add_SelectionChanged({ $ui.BtnLeaveGroups.IsEnabled = ($ui.LbGroups.SelectedItems.Count -gt 0) })
-$ui.BtnLeaveGroups.Add_Click({ Remove-UserFromGroups @($ui.LbGroups.SelectedItems) })
+$ui.BtnLeaveGroups.Add_Click({ Remove-MemberFromGroups @($ui.LbGroups.SelectedItems) 'User' })
+$ui.BtnUserGroupSearch.Add_Click({ Invoke-MemberGroupSearch 'User' })
+$ui.TxtUserGroupSearch.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Return') { Invoke-MemberGroupSearch 'User' } })
+$ui.LbUserGroupResults.Add_SelectionChanged({ $ui.BtnUserJoinGroups.IsEnabled = ($ui.LbUserGroupResults.SelectedItems.Count -gt 0) })
+$ui.BtnUserJoinGroups.Add_Click({ Add-MemberToGroups @($ui.LbUserGroupResults.SelectedItems) 'User' })
+
+$ui.LbCompGroups.Add_SelectionChanged({ $ui.BtnCompLeaveGroups.IsEnabled = ($ui.LbCompGroups.SelectedItems.Count -gt 0) })
+$ui.BtnCompLeaveGroups.Add_Click({ Remove-MemberFromGroups @($ui.LbCompGroups.SelectedItems) 'Computer' })
+$ui.BtnCompGroupSearch.Add_Click({ Invoke-MemberGroupSearch 'Computer' })
+$ui.TxtCompGroupSearch.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Return') { Invoke-MemberGroupSearch 'Computer' } })
+$ui.LbCompGroupResults.Add_SelectionChanged({ $ui.BtnCompJoinGroups.IsEnabled = ($ui.LbCompGroupResults.SelectedItems.Count -gt 0) })
+$ui.BtnCompJoinGroups.Add_Click({ Add-MemberToGroups @($ui.LbCompGroupResults.SelectedItems) 'Computer' })
 
 $ui.BtnExportGroup.Add_Click({
     if ($script:CurrentGroup) { Export-MembersCsv $script:CurrentMembers "$($script:CurrentGroup.Sam)-members.csv" }
@@ -2459,12 +2830,7 @@ function Load-Computer {
         Update-AttrGrid 'Computer'
 
         # groups
-        $groups = @()
-        if ($r.Properties.Contains('memberof')) {
-            $groups = @($r.Properties['memberof'] | ForEach-Object {
-                [pscustomobject]@{ Name = (Get-DnName "$_"); Dn = "$_" }
-            } | Sort-Object Name)
-        }
+        $groups = @(Get-MemberOfList $r)
         $ui.LbCompGroups.ItemsSource = $groups
         $ui.TxtCompGroupCount.Text = "$($groups.Count) group(s)"
         $ui.BtnCompLeaveGroups.IsEnabled = $false
@@ -2516,62 +2882,6 @@ $ui.BtnCompPorts.Add_Click({
     Set-Status "Port Test is filled in for $target. Press Test."
 })
 
-# Groups tab: take the computer out of the groups selected there
-function Remove-ComputerFromGroups {
-    param($Groups)
-    $groups = @($Groups)
-    if (-not $script:CompDn -or $groups.Count -eq 0) { return }
-    $name = $script:CompName
-    $names = ($groups | Select-Object -First 8 | ForEach-Object { $_.Name }) -join ', '
-    if ($groups.Count -gt 8) { $names += ", and $($groups.Count - 8) more" }
-    if (-not (Confirm-Action -Text "Remove $name from $($groups.Count) group(s)?`n`n$names" -Title 'Confirm' -Icon 'Warning')) { return }
-    $removed = 0; $failed = @()
-    foreach ($g in $groups) {
-        try { Remove-GroupMember -GroupDn $g.Dn -MemberDn $script:CompDn; $removed++ }
-        catch { $failed += "$($g.Name): $($_.Exception.Message)" }
-    }
-    Load-Computer $script:CompDn
-    if ($failed.Count) { Set-Status "$name removed from $removed group(s); $($failed.Count) failed - $($failed[0])" 'error' }
-    else { Set-Status "$name removed from $removed group(s)." 'ok' }
-}
-$ui.LbCompGroups.Add_SelectionChanged({ $ui.BtnCompLeaveGroups.IsEnabled = ($ui.LbCompGroups.SelectedItems.Count -gt 0) })
-$ui.BtnCompLeaveGroups.Add_Click({ Remove-ComputerFromGroups @($ui.LbCompGroups.SelectedItems) })
-
-# Groups tab: put the computer into groups found with the box underneath
-function Invoke-CompGroupSearch {
-    $q = $ui.TxtCompGroupSearch.Text.Trim()
-    if (-not $q) { return }
-    try {
-        Set-Status "Searching groups for '$q'..."
-        $results = @(Find-Groups $q)
-        $ui.LbCompGroupResults.ItemsSource = $results
-        $ui.BtnCompJoinGroups.IsEnabled = $false
-        Set-Status "$($results.Count) group(s) found. Select the ones to add $($script:CompName) to." 'ok'
-    }
-    catch { Set-Status "Group search failed: $($_.Exception.Message)" 'error' }
-}
-
-function Add-ComputerToGroups {
-    param($Groups)
-    $groups = @($Groups)
-    if (-not $script:CompDn -or $groups.Count -eq 0) { return }
-    $name = $script:CompName
-    $names = ($groups | Select-Object -First 8 | ForEach-Object { $_.Name }) -join ', '
-    if ($groups.Count -gt 8) { $names += ", and $($groups.Count - 8) more" }
-    if (-not (Confirm-Action -Text "Add $name to $($groups.Count) group(s)?`n`n$names" -Title 'Confirm' -Icon 'Question')) { return }
-    $added = 0; $failed = @()
-    foreach ($g in $groups) {
-        try { Add-GroupMember -GroupDn $g.Dn -MemberDn $script:CompDn; $added++ }
-        catch { $failed += "$($g.Name): $($_.Exception.Message)" }
-    }
-    Load-Computer $script:CompDn
-    if ($failed.Count) { Set-Status "$name added to $added group(s); $($failed.Count) failed (it may already be a member) - $($failed[0])" 'error' }
-    else { Set-Status "$name added to $added group(s)." 'ok' }
-}
-$ui.BtnCompGroupSearch.Add_Click({ Invoke-CompGroupSearch })
-$ui.TxtCompGroupSearch.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Return') { Invoke-CompGroupSearch } })
-$ui.LbCompGroupResults.Add_SelectionChanged({ $ui.BtnCompJoinGroups.IsEnabled = ($ui.LbCompGroupResults.SelectedItems.Count -gt 0) })
-$ui.BtnCompJoinGroups.Add_Click({ Add-ComputerToGroups @($ui.LbCompGroupResults.SelectedItems) })
 
 # ---------------------------------------------------------------- port test --
 # "Can this machine reach that port?" for one or more hosts, like
@@ -2674,12 +2984,17 @@ $ui.BtnPortsWeb.Add_Click({ $ui.TxtPortPorts.Text = $script:PortPresets.Web })
 $ui.BtnPortsRemote.Add_Click({ $ui.TxtPortPorts.Text = $script:PortPresets.Remote })
 
 # --------------------------------------------------------- network adapters --
-# What this computer's adapters are set to, and a way into Windows' own Network
-# Connections window with administrator rights, which is where they are changed.
+# What this computer's adapters are set to, and a way to change them with
+# administrator rights from here.
+#
+# Windows' own Network Connections window cannot do that job for a separate
+# administrator account: it opens only for the account that is signed in to the
+# desktop, and refuses anyone else ("You do not have permission to open the
+# Network Connections folder"). So the changes are made with netsh instead,
+# which only needs administrator rights.
 
 function Get-NetAdapterRows {
-    # The adapters as Windows reports them. Ones that are switched off
-    # (disabled) are not reported; they still appear in Network Connections.
+    # The adapters as Windows reports them, then the ones that are switched off.
     $rows = foreach ($n in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
         if (@('Loopback', 'Tunnel') -contains "$($n.NetworkInterfaceType)") { continue }
         $v4 = @(); $gateways = @(); $dns = @(); $source = ''
@@ -2691,51 +3006,382 @@ function Get-NetAdapterRows {
                 $text
             })
             $gateways = @($ip.GatewayAddresses | ForEach-Object { "$($_.Address)" } | Where-Object { $_ -notmatch ':' -and $_ -ne '0.0.0.0' })
-            $dns = @($ip.DnsAddresses | ForEach-Object { "$_" } | Where-Object { $_ -notmatch '^fec0:' })
+            $dns = @($ip.DnsAddresses | ForEach-Object { "$_" } | Where-Object { $_ -notmatch ':' })
             try { if ($ip.GetIPv4Properties().IsDhcpEnabled) { $source = 'DHCP' } else { $source = 'manual' } } catch { }
         } catch { }
         $mac = ''
         try { $mac = (@($n.GetPhysicalAddress().GetAddressBytes() | ForEach-Object { $_.ToString('X2') }) -join '-') } catch { }
         $status = "$($n.OperationalStatus)".ToLowerInvariant()
         if ($status -eq 'down') { $status = 'not connected' }
+        # whether the DNS servers were typed in by hand: Windows keeps those under the adapter's own key
+        $dnsManual = $null
+        try {
+            $key = "HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\$($n.Id)"
+            if (Test-Path -LiteralPath $key) { $dnsManual = [bool](Get-ItemProperty -LiteralPath $key -ErrorAction Stop).NameServer }
+        } catch { }
         [pscustomobject]@{
             Name = [string]$n.Name; Status = $status; Address = ($v4 -join ', '); Gateway = ($gateways -join ', ')
-            Dns = ($dns -join ', '); Source = $source; Mac = $mac; Device = [string]$n.Description
+            Dns = ($dns -join ', '); Source = $source; Mac = $mac; Device = [string]$n.Description; DnsManual = $dnsManual
+        }
+    }
+    $rows = @($rows)
+    foreach ($d in @(Get-DisabledAdapters)) {
+        if ($rows | Where-Object { $_.Name -eq $d.Name }) { continue }
+        $rows += [pscustomobject]@{
+            Name = $d.Name; Status = 'disabled'; Address = ''; Gateway = ''; Dns = ''; Source = ''
+            Mac = $d.Mac; Device = $d.Device; DnsManual = $null
         }
     }
     @($rows | Sort-Object @{ Expression = { $_.Status -ne 'up' } }, Name)
 }
 
+function Test-Ipv4 {
+    param([string]$Text)
+    if ($Text -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$') { return $false }
+    foreach ($i in 1..4) { if ([int]$Matches[$i] -gt 255) { return $false } }
+    $true
+}
+
+function ConvertTo-SubnetMask {
+    # "24", "/24" or "255.255.255.0" -> "255.255.255.0". Throws on anything else.
+    param([string]$Text)
+    $t = $Text.Trim().TrimStart('/')
+    if ($t -match '^\d{1,2}$' -and [int]$t -ge 1 -and [int]$t -le 32) {
+        $bits = ('1' * [int]$t).PadRight(32, '0')
+        return ((0..3 | ForEach-Object { [Convert]::ToInt32($bits.Substring($_ * 8, 8), 2) }) -join '.')
+    }
+    if (Test-Ipv4 $t) {
+        $bits = -join ($t.Split('.') | ForEach-Object { [Convert]::ToString([int]$_, 2).PadLeft(8, '0') })
+        if ($bits -match '^1+0*$') { return $t }
+    }
+    throw "'$Text' is not a subnet mask. Use one such as 255.255.255.0, or a prefix length such as 24."
+}
+
+function Get-NetshCommands {
+    # The netsh commands that turn an adapter's IPv4 settings into the wanted
+    # ones; none for what is already so. Throws when what was typed is not valid.
+    # $Adapter: a row from Get-NetAdapterRows.
+    # $Want: @{ Dhcp; Ip; Mask; Gateway; DnsAuto; Dns1; Dns2 }
+    param($Adapter, [hashtable]$Want)
+    $name = [string]$Adapter.Name
+    if ($name -notmatch '^[A-Za-z0-9 _.()#-]+$') { throw "The adapter name '$name' has characters this tool will not pass on to netsh. Rename the adapter, or change it in Windows' Network Connections." }
+    $n = "name=`"$name`""
+    $commands = @()
+
+    if ($Want.Dhcp) {
+        if ($Adapter.Source -ne 'DHCP') { $commands += "interface ipv4 set address $n source=dhcp" }
+    }
+    else {
+        $ip = ([string]$Want.Ip).Trim()
+        if (-not (Test-Ipv4 $ip)) { throw "'$ip' is not an IPv4 address. Use one such as 10.20.4.57." }
+        $mask = ConvertTo-SubnetMask ([string]$Want.Mask)
+        $gw = ([string]$Want.Gateway).Trim()
+        if ($gw -and -not (Test-Ipv4 $gw)) { throw "'$gw' is not an IPv4 address. Leave the gateway empty for none." }
+        $prefix = (-join ($mask.Split('.') | ForEach-Object { [Convert]::ToString([int]$_, 2) })).Replace('0', '').Length
+        $same = ($Adapter.Source -eq 'manual' -and $Adapter.Address -eq "$ip/$prefix" -and [string]$Adapter.Gateway -eq $gw)
+        if (-not $same) {
+            $gateway = 'gateway=none'; if ($gw) { $gateway = "gateway=$gw" }
+            $commands += "interface ipv4 set address $n source=static address=$ip mask=$mask $gateway"
+        }
+    }
+
+    if ($Want.DnsAuto) {
+        if (-not $Want.Dhcp) { throw 'A fixed address needs DNS servers typed in as well: untick "Get DNS servers automatically".' }
+        if ($Adapter.DnsManual -ne $false) { $commands += "interface ipv4 set dnsservers $n source=dhcp" }
+    }
+    else {
+        $servers = @(@([string]$Want.Dns1, [string]$Want.Dns2) | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($servers.Count -eq 0) { throw 'Enter at least one DNS server, or tick "Get DNS servers automatically".' }
+        foreach ($d in $servers) { if (-not (Test-Ipv4 $d)) { throw "'$d' is not an IPv4 address for a DNS server." } }
+        $same = ($Adapter.DnsManual -eq $true -and [string]$Adapter.Dns -eq ($servers -join ', '))
+        if (-not $same) {
+            $commands += "interface ipv4 set dnsservers $n source=static address=$($servers[0]) register=primary validate=no"
+            if ($servers.Count -gt 1) { $commands += "interface ipv4 add dnsservers $n address=$($servers[1]) index=2 validate=no" }
+        }
+    }
+    $commands
+}
+
+function Get-NetshComplaint {
+    # What netsh printed, without the blank lines and the "Ok." it prints on
+    # success. Empty when it had nothing to complain about.
+    param([string]$Output)
+    (@("$Output" -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne 'Ok.' }) -join ' ')
+}
+
+function Get-SelectedAdapter { $ui.DgNet.SelectedItem }
+
+function Update-NetButtons {
+    $a = Get-SelectedAdapter
+    $ui.BtnNetEdit.IsEnabled = [bool]$a
+    $ui.BtnNetToggle.IsEnabled = [bool]$a
+    $ui.BtnNetToggle.Content = if ($a -and $a.Status -eq 'disabled') { 'Enable' } else { 'Disable' }
+}
+
 function Update-NetGrid {
     try {
-        $rows = @(Get-NetAdapterRows)
+        $rows = @(Get-LocalAdapters)
         $ui.DgNet.ItemsSource = $rows
-        $ui.TxtNetNote.Text = if (Test-IsElevated) { 'This app has administrator rights, so it opens straight away.' }
-                              else { 'Windows will ask for administrator approval first.' }
-        Set-Status "$($rows.Count) adapter(s) on this computer. Disabled ones are only listed in Network Connections."
+        Update-NetButtons
+        $ui.TxtNetNote.Text = if (Test-IsElevated) { 'This app has administrator rights: changes apply without a prompt.' }
+                              else { 'Windows will ask for administrator approval when you apply a change.' }
+        Set-Status "$($rows.Count) adapter(s) on this computer."
     }
     catch { Set-Status "Could not read the adapters: $($_.Exception.Message)" 'error' }
 }
 
-function Open-NetworkConnections {
-    # ncpa.cpl is the classic Network Connections window: right-click an adapter
-    # there for Properties, Status, Disable and the rest.
+function Invoke-AdapterChange {
+    # Runs the commands and reports how it went. $Done is the message for success.
+    param([string[]]$Commands, [string]$Done)
     try {
-        Set-Status 'Opening Network Connections...'
-        Start-AdminProcess -File (Join-Path $env:SystemRoot 'System32\control.exe') -Arguments 'ncpa.cpl'
-        Set-Status 'Network Connections opened with administrator rights.'
+        Set-Status 'Applying...'
+        $said = Get-NetshComplaint (Invoke-Netsh $Commands)
+        Update-NetGrid
+        if ($said) { Set-Status "netsh reported: $said" 'error'; return $false }
+        Set-Status $Done 'ok'
+        $true
     }
     catch {
         $why = $_.Exception.GetBaseException()
         if ($why -is [System.ComponentModel.Win32Exception] -and $why.NativeErrorCode -eq 1223) {
-            Set-Status 'Not opened: the administrator prompt was cancelled.'
+            Set-Status 'Nothing was changed: the administrator prompt was cancelled.'
         }
-        else { Set-Status "Could not open Network Connections: $($why.Message)" 'error' }
+        else { Set-Status "Could not apply the change: $($why.Message)" 'error' }
+        $false
     }
 }
 
+function Show-NetEditor {
+    param($Adapter)
+    if (-not $Adapter) { return }
+    if ($Adapter.Status -eq 'disabled') { Set-Status "$($Adapter.Name) is disabled. Enable it first." 'error'; return }
+    $script:NetEdit = $Adapter
+    $first = @("$($Adapter.Address)" -split ',\s*' | Where-Object { $_ })[0]
+    $ip = ''; $mask = ''
+    if ($first) {
+        $ip = ($first -split '/')[0]
+        if ($first -match '/(\d+)$') { try { $mask = ConvertTo-SubnetMask $Matches[1] } catch { } }
+    }
+    $dns = @("$($Adapter.Dns)" -split ',\s*' | Where-Object { $_ })
+    $ui.TxtNetEditName.Text = "IP settings   of $($Adapter.Name)"
+    $ui.ChkNetDhcp.IsChecked = ($Adapter.Source -ne 'manual')
+    $ui.TxtNetIp.Text = $ip
+    $ui.TxtNetMask.Text = $mask
+    $ui.TxtNetGw.Text = @("$($Adapter.Gateway)" -split ',\s*')[0]
+    $ui.ChkNetDnsAuto.IsChecked = ($Adapter.DnsManual -ne $true -and $Adapter.Source -ne 'manual')
+    $ui.TxtNetDns1.Text = if ($dns.Count -gt 0) { $dns[0] } else { '' }
+    $ui.TxtNetDns2.Text = if ($dns.Count -gt 1) { $dns[1] } else { '' }
+    Update-NetEditorBoxes
+    $ui.NetEditor.Visibility = 'Visible'
+    Set-Status "Changing $($Adapter.Name). Apply writes it to this computer; esc cancels."
+}
+
+function Update-NetEditorBoxes {
+    # Boxes that do not apply are greyed out. A fixed address cannot have automatic DNS.
+    $dhcp = [bool]$ui.ChkNetDhcp.IsChecked
+    if (-not $dhcp) { $ui.ChkNetDnsAuto.IsChecked = $false }
+    $ui.ChkNetDnsAuto.IsEnabled = $dhcp
+    foreach ($box in $ui.TxtNetIp, $ui.TxtNetMask, $ui.TxtNetGw) { $box.IsEnabled = -not $dhcp }
+    $dnsAuto = [bool]$ui.ChkNetDnsAuto.IsChecked
+    foreach ($box in $ui.TxtNetDns1, $ui.TxtNetDns2) { $box.IsEnabled = -not $dnsAuto }
+}
+
+function Close-NetEditor {
+    $ui.NetEditor.Visibility = 'Collapsed'
+    $script:NetEdit = $null
+    Set-Status 'Ready.'
+}
+
+function Save-NetEdit {
+    $a = $script:NetEdit
+    if (-not $a) { return }
+    try {
+        $commands = @(Get-NetshCommands $a @{
+            Dhcp = [bool]$ui.ChkNetDhcp.IsChecked; Ip = $ui.TxtNetIp.Text; Mask = $ui.TxtNetMask.Text; Gateway = $ui.TxtNetGw.Text
+            DnsAuto = [bool]$ui.ChkNetDnsAuto.IsChecked; Dns1 = $ui.TxtNetDns1.Text; Dns2 = $ui.TxtNetDns2.Text
+        })
+    }
+    catch { Set-Status $_.Exception.Message 'error'; return }
+    if ($commands.Count -eq 0) { $ui.NetEditor.Visibility = 'Collapsed'; $script:NetEdit = $null; Set-Status 'Nothing was changed.'; return }
+    $text = "Change the IPv4 settings of '$($a.Name)'?`n`n" + (($commands | ForEach-Object { "netsh $_" }) -join "`n")
+    if ($a.Status -eq 'up') { $text += "`n`nThis adapter is connected. If it is the one this computer is using, the connection may drop for a moment." }
+    if (-not (Confirm-Action -Text $text -Title 'Confirm' -Icon 'Warning')) { return }
+    $name = $a.Name
+    if (Invoke-AdapterChange $commands "IPv4 settings of $name changed.") { $ui.NetEditor.Visibility = 'Collapsed'; $script:NetEdit = $null }
+}
+
+function Switch-Adapter {
+    # Disables an adapter that is on, or enables one that is off.
+    param($Adapter)
+    if (-not $Adapter) { return }
+    $name = [string]$Adapter.Name
+    if ($name -notmatch '^[A-Za-z0-9 _.()#-]+$') { Set-Status "The adapter name '$name' has characters this tool will not pass on to netsh." 'error'; return }
+    if ($Adapter.Status -eq 'disabled') {
+        [void](Invoke-AdapterChange @("interface set interface name=`"$name`" admin=enabled") "$name enabled.")
+        return
+    }
+    $text = "Disable '$name'?"
+    if ($Adapter.Status -eq 'up') { $text += "`n`nIt is connected. If it is the one this computer is using, the network connection will be lost until it is enabled again." }
+    if (-not (Confirm-Action -Text $text -Title 'Confirm' -Icon 'Warning')) { return }
+    [void](Invoke-AdapterChange @("interface set interface name=`"$name`" admin=disabled") "$name disabled.")
+}
+
+function Open-NetworkConnections {
+    # ncpa.cpl is the classic Network Connections window. Windows opens it only
+    # for the account signed in to the desktop, so it is started the ordinary
+    # way, and not at all when this app is running as somebody else.
+    $me = Get-AppUser
+    $desktop = Get-DesktopUser
+    if ($desktop -and $desktop -ne $me) {
+        Set-Status "Windows opens Network Connections only for the account signed in to this PC ($desktop), and this app is running as $me. Use Change IP Settings and Disable here instead." 'error'
+        return
+    }
+    try {
+        Start-Program -File (Join-Path $env:SystemRoot 'System32\control.exe') -Arguments 'ncpa.cpl'
+        Set-Status 'Network Connections opened. Windows asks for administrator approval there when you change an adapter.'
+    }
+    catch { Set-Status "Could not open Network Connections: $($_.Exception.GetBaseException().Message)" 'error' }
+}
+
+$ui.DgNet.Add_SelectionChanged({ Update-NetButtons })
+$ui.DgNet.Add_MouseDoubleClick({ Show-NetEditor (Get-SelectedAdapter) })
+$ui.BtnNetEdit.Add_Click({ Show-NetEditor (Get-SelectedAdapter) })
+$ui.BtnNetToggle.Add_Click({ Switch-Adapter (Get-SelectedAdapter) })
 $ui.BtnNetOpen.Add_Click({ Open-NetworkConnections })
 $ui.BtnNetRefresh.Add_Click({ Update-NetGrid })
+$ui.ChkNetDhcp.Add_Click({ Update-NetEditorBoxes })
+$ui.ChkNetDnsAuto.Add_Click({ Update-NetEditorBoxes })
+$ui.BtnNetApply.Add_Click({ Save-NetEdit })
+$ui.BtnNetCancel.Add_Click({ Close-NetEditor })
+$ui.NetEditor.Add_KeyDown({ param($s, $e) if ($e.Key -eq 'Escape') { Close-NetEditor } })
+
+# ------------------------------------------------------------ browse the OUs --
+# The directory's containers as a tree, the way AD Users and Computers shows
+# them, with the users, computers and groups of the selected one beside it.
+# A container's contents are read when it is first opened, not before.
+
+$script:OuRows = @()
+$script:OuLoading = 'loading...'      # stands in for a container's contents until it is opened
+
+function New-OuNode {
+    param([string]$Name, [string]$Dn)
+    $node = New-Object System.Windows.Controls.TreeViewItem
+    $node.Header = $Name
+    $node.Tag = $Dn
+    $node.ToolTip = $Dn
+    [void]$node.Items.Add($script:OuLoading)      # so it can be opened: there may be something inside
+    $node
+}
+
+function Get-OuChildren {
+    # The containers directly inside one. Ones the directory marks as "advanced
+    # view only" are left out, as AD Users and Computers does by default.
+    param([string]$Dn)
+    $s = New-Searcher -Filter '(&(|(objectClass=organizationalUnit)(objectClass=container)(objectClass=builtinDomain))(!(showInAdvancedViewOnly=TRUE)))' `
+         -Props @('name', 'distinguishedname') -Base $Dn -Scope OneLevel
+    $s.SizeLimit = 0
+    $s.PageSize = 500
+    @($s.FindAll() | ForEach-Object {
+        [pscustomobject]@{ Name = [string](Get-Prop $_ 'name'); Dn = [string](Get-Prop $_ 'distinguishedname') }
+    } | Sort-Object Name)
+}
+
+function Expand-OuNode {
+    # Fills in a container's children the first time it is opened.
+    param($Node)
+    if (-not ($Node -is [System.Windows.Controls.TreeViewItem])) { return }
+    if ($Node.Items.Count -ne 1 -or -not ($Node.Items[0] -is [string])) { return }      # already read
+    try {
+        $children = @(Get-OuChildren ([string]$Node.Tag))
+        $Node.Items.Clear()
+        foreach ($c in $children) { [void]$Node.Items.Add((New-OuNode $c.Name $c.Dn)) }
+    }
+    catch { Set-Status "Could not read what is inside $($Node.Header): $($_.Exception.Message)" 'error' }
+}
+
+function Initialize-OuTree {
+    $ui.TvOus.Items.Clear()
+    $root = New-OuNode $script:DnsRoot $script:DefaultNC
+    [void]$ui.TvOus.Items.Add($root)
+    Expand-OuNode $root
+    $root.IsExpanded = $true
+    $script:OuRows = @()
+    $ui.TxtOuName.Text = 'Select a container on the left.'
+    $ui.TxtOuDn.Text = ''
+    $ui.TxtOuFilter.Text = ''
+    Update-OuGrid
+    $ui.TxtOuCount.Text = ''
+    Set-Status "$($root.Items.Count) container(s) under $($script:DnsRoot)." 'ok'
+}
+
+function Get-OuObjects {
+    # The users, computers, groups and contacts directly inside a container.
+    param([string]$Dn)
+    $s = New-Searcher -Filter '(&(|(objectCategory=person)(objectCategory=computer)(objectCategory=group))(!(showInAdvancedViewOnly=TRUE)))' `
+         -Props @('name', 'samaccountname', 'description', 'objectclass', 'useraccountcontrol', 'distinguishedname') -Base $Dn -Scope OneLevel
+    $s.SizeLimit = 0
+    $s.PageSize = 500
+    @($s.FindAll() | ForEach-Object {
+        $classes = @($_.Properties['objectclass'] | ForEach-Object { "$_" })
+        $kind = if ($classes -contains 'computer') { 'computer' } elseif ($classes -contains 'group') { 'group' } elseif ($classes -contains 'contact') { 'contact' } else { 'user' }
+        $type = $kind
+        $uac = Get-Prop $_ 'useraccountcontrol'
+        if ($null -ne $uac -and ([int]$uac -band 2)) { $type = "$kind, disabled" }
+        [pscustomobject]@{
+            Name = [string](Get-Prop $_ 'name'); Type = $type; Kind = $kind
+            Account = [string](Get-Prop $_ 'samaccountname'); Description = [string](Get-Prop $_ 'description')
+            Dn = [string](Get-Prop $_ 'distinguishedname')
+        }
+    } | Sort-Object Name)
+}
+
+function Update-OuGrid {
+    # Applies the filter box to the list of objects.
+    $f = $ui.TxtOuFilter.Text
+    $shown = @($script:OuRows | Where-Object { -not $f -or $_.Name -like "*$f*" -or $_.Account -like "*$f*" -or $_.Description -like "*$f*" -or $_.Type -like "*$f*" })
+    $ui.DgOu.ItemsSource = $shown
+    $ui.BtnOuOpen.IsEnabled = $false
+    $count = "$(@($script:OuRows).Count) object(s)"
+    if ($f) { $count = "$($shown.Count) of $count" }
+    $ui.TxtOuCount.Text = $count
+}
+
+function Show-OuContents {
+    # Lists what is in the container that was selected in the tree.
+    param($Node)
+    if (-not ($Node -is [System.Windows.Controls.TreeViewItem])) { return }
+    try {
+        Set-Status "Reading $($Node.Header)..."
+        $script:OuRows = @(Get-OuObjects ([string]$Node.Tag))
+        $ui.TxtOuName.Text = [string]$Node.Header
+        $ui.TxtOuDn.Text = "DN: $($Node.Tag)"
+        $ui.TxtOuFilter.Text = ''
+        Update-OuGrid
+        Set-Status "$(@($script:OuRows).Count) object(s) in $($Node.Header)." 'ok'
+    }
+    catch { Set-Status "Could not read $($Node.Header): $($_.Exception.Message)" 'error' }
+}
+
+function Open-DirectoryObject {
+    # Takes an object from the list to the page that works on its kind.
+    param($Row)
+    if (-not $Row) { return }
+    switch ($Row.Kind) {
+        'user'     { $ui.NavUsers.IsChecked = $true; $ui.ResetArea.Visibility = 'Collapsed'; Load-User $Row.Account }
+        'computer' { $ui.NavComputers.IsChecked = $true; Load-Computer $Row.Dn }
+        'group'    { $ui.NavGroups.IsChecked = $true; Load-Group ([pscustomobject]@{ Name = $Row.Name; Sam = $Row.Account; Desc = $Row.Description; Dn = $Row.Dn }) }
+        default    { Set-Status "$($Row.Name) is a $($Row.Kind); there is no page here for those." 'error' }
+    }
+}
+
+$ui.TvOus.AddHandler([System.Windows.Controls.TreeViewItem]::ExpandedEvent,
+    [System.Windows.RoutedEventHandler]{ param($s, $e) Expand-OuNode $e.OriginalSource })
+$ui.TvOus.Add_SelectedItemChanged({ Show-OuContents $ui.TvOus.SelectedItem })
+$ui.TxtOuFilter.Add_TextChanged({ Update-OuGrid })
+$ui.DgOu.Add_SelectionChanged({ $ui.BtnOuOpen.IsEnabled = [bool]$ui.DgOu.SelectedItem })
+$ui.DgOu.Add_MouseDoubleClick({ Open-DirectoryObject $ui.DgOu.SelectedItem })
+$ui.BtnOuOpen.Add_Click({ Open-DirectoryObject $ui.DgOu.SelectedItem })
+$ui.BtnTreeReload.Add_Click({ Initialize-OuTree })
 
 # ----------------------------------------------------- password generator --
 function Update-GenPassword {
@@ -2750,13 +3396,14 @@ $ui.BtnCopyGen.Add_Click({
 
 # --------------------------------------------------------------- navigation --
 function Show-Panel { param([string]$Name)
-    foreach ($p in 'PanelUsers','PanelComputers','PanelGroups','PanelPorts','PanelNet','PanelPwGen') {
+    foreach ($p in 'PanelUsers','PanelComputers','PanelGroups','PanelTree','PanelPorts','PanelNet','PanelPwGen') {
         $ui[$p].Visibility = if ($p -eq $Name) { 'Visible' } else { 'Collapsed' }
     }
 }
 $ui.NavUsers.Add_Checked({ Show-Panel 'PanelUsers' })
 $ui.NavComputers.Add_Checked({ Show-Panel 'PanelComputers'; $ui.TxtCompSearch.Focus() | Out-Null })
 $ui.NavGroups.Add_Checked({ Show-Panel 'PanelGroups' })
+$ui.NavTree.Add_Checked({ Show-Panel 'PanelTree'; if ($ui.TvOus.Items.Count -eq 0) { Initialize-OuTree } })
 $ui.NavNet.Add_Checked({ Show-Panel 'PanelNet'; Update-NetGrid })
 $ui.NavPorts.Add_Checked({ Show-Panel 'PanelPorts'; if (-not $ui.TxtPortHosts.Text -and $script:DcName) { $ui.TxtPortHosts.Text = $script:DcName }; if (-not $ui.TxtPortPorts.Text) { $ui.TxtPortPorts.Text = $script:PortPresets.Ad } })
 $ui.NavPwGen.Add_Checked({ Show-Panel 'PanelPwGen'; if (-not $ui.TxtGenOut.Text) { Update-GenPassword } })

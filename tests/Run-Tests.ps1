@@ -83,7 +83,7 @@ Test 'it carries a version number the release workflow can read' {
 }
 Test 'the window layout is well-formed and has every control the code uses' {
     $names = Get-WindowControlNames
-    $used = [regex]::Matches($codeAfterLayout, '\$ui\.([A-Za-z]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+    $used = [regex]::Matches($codeAfterLayout, '\$ui\.([A-Za-z0-9]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
     $missing = @($used | Where-Object { -not $names.ContainsKey($_) })
     Equal ($missing -join ', ') '' 'controls the code uses but the layout lacks'
     $keys = [regex]::Matches($xamlText, 'x:Key="([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
@@ -191,7 +191,7 @@ Test 'a listening port reads as open and a silent one does not' {
     } finally { $listener.Stop() }
 }
 
-. ([scriptblock]::Create((Import-AppFunction 'Get-ShortOs', 'Get-NetAdapterRows') -join "`n"))
+. ([scriptblock]::Create((Import-AppFunction 'Get-ShortOs', 'Get-NetAdapterRows', 'Get-DisabledAdapters', 'Test-Ipv4', 'ConvertTo-SubnetMask', 'Get-NetshCommands', 'Get-NetshComplaint') -join "`n"))
 Test 'operating system names are shortened for the results list' {
     Equal (Get-ShortOs 'Windows 11 Enterprise') 'Windows 11'
     Equal (Get-ShortOs 'Windows 10 Pro for Workstations') 'Windows 10'
@@ -208,7 +208,57 @@ Test 'this machine''s network adapters can be read' {
         True ($r.Status -cmatch '^[a-z ]+$') "status is a plain lower-case word: '$($r.Status)'"
         True ($r.Address -notmatch ':') "only IPv4 addresses are listed: '$($r.Address)'"
     }
-    Equal ((($rows[0].PSObject.Properties | ForEach-Object { $_.Name }) | Sort-Object) -join ', ') 'Address, Device, Dns, Gateway, Mac, Name, Source, Status'
+    Equal ((($rows[0].PSObject.Properties | ForEach-Object { $_.Name }) | Sort-Object) -join ', ') 'Address, Device, Dns, DnsManual, Gateway, Mac, Name, Source, Status'
+}
+Test 'addresses and subnet masks are checked' {
+    True (Test-Ipv4 '10.20.4.57') 'an ordinary address'
+    True (-not (Test-Ipv4 '10.20.4')) 'three parts'
+    True (-not (Test-Ipv4 '10.20.4.256')) 'a part above 255'
+    True (-not (Test-Ipv4 '10.20.4.57; calc')) 'anything after the address'
+    Equal (ConvertTo-SubnetMask '24') '255.255.255.0'
+    Equal (ConvertTo-SubnetMask '/23') '255.255.254.0'
+    Equal (ConvertTo-SubnetMask '32') '255.255.255.255'
+    Equal (ConvertTo-SubnetMask ' 255.255.252.0 ') '255.255.252.0'
+    $refused = { param($text) try { [void](ConvertTo-SubnetMask $text); '' } catch { $_.Exception.Message } }
+    True ((& $refused '255.0.255.0') -like '*is not a subnet mask*') 'a mask with a hole in it'
+    True ((& $refused '33') -like '*is not a subnet mask*') 'a prefix above 32'
+    True ((& $refused 'wide') -like '*is not a subnet mask*') 'a word'
+}
+Test 'the netsh commands for a change are exactly what is needed, and no more' {
+    $dhcp = [pscustomobject]@{ Name = 'Ethernet 2'; Source = 'DHCP'; Address = '10.20.4.57/24'; Gateway = '10.20.4.1'; Dns = '10.20.0.11, 10.20.0.12'; DnsManual = $false }
+    $fixed = [pscustomobject]@{ Name = 'Ethernet 2'; Source = 'manual'; Address = '192.168.50.10/24'; Gateway = ''; Dns = '192.168.50.1'; DnsManual = $true }
+    $auto = @{ Dhcp = $true; DnsAuto = $true }
+    $static = @{ Dhcp = $false; Ip = '192.168.50.10'; Mask = '24'; Gateway = ''; DnsAuto = $false; Dns1 = '192.168.50.1'; Dns2 = '' }
+    $refused = { param($a, $w) try { [void](Get-NetshCommands $a $w); '' } catch { $_.Exception.Message } }
+
+    Equal (@(Get-NetshCommands $dhcp $auto)).Count 0 'automatic to automatic: nothing to do'
+    Equal (@(Get-NetshCommands $fixed $static)).Count 0 'the same fixed settings: nothing to do'
+    Equal ((Get-NetshCommands $dhcp $static) -join ' | ') 'interface ipv4 set address name="Ethernet 2" source=static address=192.168.50.10 mask=255.255.255.0 gateway=none | interface ipv4 set dnsservers name="Ethernet 2" source=static address=192.168.50.1 register=primary validate=no'
+    Equal ((Get-NetshCommands $fixed $auto) -join ' | ') 'interface ipv4 set address name="Ethernet 2" source=dhcp | interface ipv4 set dnsservers name="Ethernet 2" source=dhcp'
+    $two = @{ Dhcp = $false; Ip = '192.168.50.10'; Mask = '255.255.255.0'; Gateway = '192.168.50.1'; DnsAuto = $false; Dns1 = '192.168.50.1'; Dns2 = ' 9.9.9.9 ' }
+    Equal ((Get-NetshCommands $fixed $two) -join ' | ') 'interface ipv4 set address name="Ethernet 2" source=static address=192.168.50.10 mask=255.255.255.0 gateway=192.168.50.1 | interface ipv4 set dnsservers name="Ethernet 2" source=static address=192.168.50.1 register=primary validate=no | interface ipv4 add dnsservers name="Ethernet 2" address=9.9.9.9 index=2 validate=no'
+    # DHCP address with DNS servers typed in: only the DNS part changes
+    Equal ((Get-NetshCommands $dhcp @{ Dhcp = $true; DnsAuto = $false; Dns1 = '9.9.9.9'; Dns2 = '' }) -join ' | ') 'interface ipv4 set dnsservers name="Ethernet 2" source=static address=9.9.9.9 register=primary validate=no'
+
+    True ((& $refused $dhcp @{ Dhcp = $false; Ip = '10.20.4'; Mask = '24'; DnsAuto = $false; Dns1 = '9.9.9.9' }) -like '*is not an IPv4 address*') 'a bad address'
+    True ((& $refused $dhcp @{ Dhcp = $false; Ip = '10.20.4.9'; Mask = '24'; Gateway = 'router'; DnsAuto = $false; Dns1 = '9.9.9.9' }) -like '*Leave the gateway empty*') 'a bad gateway'
+    True ((& $refused $dhcp @{ Dhcp = $false; Ip = '10.20.4.9'; Mask = '24'; DnsAuto = $true }) -like '*A fixed address needs DNS servers*') 'fixed address with automatic DNS'
+    True ((& $refused $dhcp @{ Dhcp = $true; DnsAuto = $false; Dns1 = ''; Dns2 = '' }) -like '*at least one DNS server*') 'no DNS server'
+    True ((& $refused $dhcp @{ Dhcp = $true; DnsAuto = $false; Dns1 = '9.9.9.9 & calc' }) -like '*not an IPv4 address for a DNS server*') 'nothing but an address reaches the command line'
+    $odd = [pscustomobject]@{ Name = 'Eth" & calc'; Source = 'DHCP'; DnsManual = $false }
+    True ((& $refused $odd @{ Dhcp = $false; Ip = '10.0.0.5'; Mask = '24'; DnsAuto = $false; Dns1 = '9.9.9.9' }) -like '*characters this tool will not pass on to netsh*') 'an adapter name that could break out of the command'
+}
+Test 'what netsh prints is read as success or as a complaint' {
+    Equal (Get-NetshComplaint "`r`n`r`n") ''
+    Equal (Get-NetshComplaint "Ok.`r`n`r`n") ''
+    Equal (Get-NetshComplaint "`r`nThe requested operation requires elevation (Run as administrator).`r`n`r`n") 'The requested operation requires elevation (Run as administrator).'
+}
+Test 'netsh really runs and its output comes back' -NeedsWindows {
+    . ([scriptblock]::Create((Import-AppFunction 'Invoke-Netsh', 'Test-IsElevated', 'Start-AdminProcess') -join "`n"))
+    if (-not (Test-IsElevated)) { Write-Host '        (not an administrator here: nothing run)'; return }
+    $text = Invoke-Netsh @('interface ipv4 show interfaces', 'interface ipv4 show interfaces')
+    True ($text -match 'Loopback') "the interface list came back: $text"
+    Equal ([regex]::Matches($text, 'Loopback Pseudo')).Count 2 'once for each command'
 }
 
 # ------------------------------------------------- stand-ins for the directory --
@@ -320,10 +370,20 @@ $FakeSetup = {
     }
     function Get-SavePath { param([string]$DefaultName) $script:Fake.SaveName = $DefaultName; $script:Fake.SavePath }
     function Set-ClipboardText { param([string]$Text) $script:Fake.Clipboard = $Text }
-    function Start-AdminProcess {
+    function Start-Program {
         param([string]$File, [string]$Arguments)
         [void]$script:Fake.Started.Add("$File $Arguments")
         if ($script:Fake.StartError) { throw $script:Fake.StartError }
+    }
+    function Start-AdminProcess { param([string]$File, [string]$Arguments) throw 'A test tried to start something with administrator rights.' }
+    function Get-AppUser { $script:Fake.AppUser }
+    function Get-DesktopUser { $script:Fake.DesktopUser }
+    function Get-LocalAdapters { if ($null -ne $script:Fake.Adapters) { $script:Fake.Adapters } else { Get-NetAdapterRows } }
+    function Invoke-Netsh {
+        param([string[]]$Commands)
+        foreach ($c in $Commands) { [void]$script:Fake.Netsh.Add($c) }
+        if ($script:Fake.NetshError) { throw $script:Fake.NetshError }
+        $script:Fake.NetshOutput
     }
 }
 
@@ -336,6 +396,8 @@ function Reset-Fake {
         Answer = $true; Confirms = (New-Object System.Collections.ArrayList)
         SavePath = $null; SaveName = $null; Clipboard = $null
         Started = (New-Object System.Collections.ArrayList); StartError = $null
+        AppUser = 'EXAMPLE\jrivera'; DesktopUser = 'EXAMPLE\jrivera'
+        Adapters = $null; Netsh = (New-Object System.Collections.ArrayList); NetshOutput = "`r`n"; NetshError = $null
     }
 }
 function Add-Jordan([hashtable]$With = @{}) {
@@ -406,6 +468,51 @@ function Add-Computer([hashtable]$With = @{}) {
     Rule '^\(objectClass=\*\)$' { New-Result $script:Fake.Computer } 'CN=WS-0142'
 }
 
+function Add-PrimaryGroups {
+    # Gives the user and the computer a SID and a primary group, as real accounts have.
+    $bytes = { param($text) $sid = New-Object System.Security.Principal.SecurityIdentifier $text; $b = New-Object byte[] $sid.BinaryLength; $sid.GetBinaryForm($b, 0); , $b }
+    $script:Fake.Jordan.objectSid = & $bytes 'S-1-5-21-1111-2222-3333-1104'
+    $script:Fake.Jordan.primaryGroupID = 513
+    $script:Fake.Computer.objectSid = & $bytes 'S-1-5-21-1111-2222-3333-2207'
+    $script:Fake.Computer.primaryGroupID = 515
+    Rule 'objectSid=S-1-5-21-1111-2222-3333-513\)' (New-Result @{ name = 'Domain Users'; distinguishedName = 'CN=Domain Users,CN=Users,DC=example,DC=com' })
+    Rule 'objectSid=S-1-5-21-1111-2222-3333-515\)' (New-Result @{ name = 'Domain Computers'; distinguishedName = 'CN=Domain Computers,CN=Users,DC=example,DC=com' })
+}
+
+function Add-Adapters {
+    # Three adapters: one in use on DHCP, one unplugged with a fixed address, one switched off.
+    $script:Fake.Adapters = @(
+        [pscustomobject]@{ Name = 'Ethernet'; Status = 'up'; Address = '10.20.4.57/24'; Gateway = '10.20.4.1'; Dns = '10.20.0.11, 10.20.0.12'; Source = 'DHCP'; Mac = '00-1B-44-11-3A-B7'; Device = 'Intel(R) Ethernet Connection I219-LM'; DnsManual = $false }
+        [pscustomobject]@{ Name = 'Ethernet 2'; Status = 'not connected'; Address = '192.168.50.10/24'; Gateway = ''; Dns = '192.168.50.1'; Source = 'manual'; Mac = '00-E0-4C-68-02-9D'; Device = 'Realtek USB GbE Family Controller'; DnsManual = $true }
+        [pscustomobject]@{ Name = 'Wi-Fi'; Status = 'disabled'; Address = ''; Gateway = ''; Dns = ''; Source = ''; Mac = '00-1B-44-11-3A-B8'; Device = 'Intel(R) Wi-Fi 6 AX201 160MHz'; DnsManual = $null }
+    )
+}
+function Adapter([string]$Name) { $script:Fake.Adapters | Where-Object { $_.Name -eq $Name } }
+
+function Add-Tree {
+    # The top of a small directory: five containers under the domain, one of them with a child.
+    $box = { param($name, $dn) New-Result @{ name = $name; distinguishedName = $dn } }
+    Rule 'objectClass=organizationalUnit' @(
+        (& $box 'Workstations' 'OU=Workstations,DC=example,DC=com'), (& $box 'Staff' 'OU=Staff,DC=example,DC=com'),
+        (& $box 'Groups' 'OU=Groups,DC=example,DC=com'), (& $box 'Users' 'CN=Users,DC=example,DC=com'), (& $box 'Computers' 'CN=Computers,DC=example,DC=com')
+    ) '^DC=example,DC=com$'
+    Rule 'objectClass=organizationalUnit' @((& $box 'Field Staff' 'OU=Field Staff,OU=Staff,DC=example,DC=com')) '^OU=Staff,DC=example,DC=com$'
+    $inside = 'objectCategory=person\)\(objectCategory=computer\)\(objectCategory=group'
+    Rule $inside @(
+        (New-Result @{ name = 'Jordan Rivera'; sAMAccountName = 'jrivera'; description = 'Facilities Coordinator'; objectClass = @('top', 'person', 'organizationalPerson', 'user'); userAccountControl = 512; distinguishedName = $userDn }),
+        (New-Result @{ name = 'Dana Whitfield'; sAMAccountName = 'dwhitfield'; objectClass = @('top', 'person', 'organizationalPerson', 'user'); userAccountControl = 514; distinguishedName = 'CN=Dana Whitfield,OU=Staff,DC=example,DC=com' }),
+        (New-Result @{ name = 'Northside Electric'; objectClass = @('top', 'person', 'organizationalPerson', 'contact'); description = 'Contractor'; distinguishedName = 'CN=Northside Electric,OU=Staff,DC=example,DC=com' })
+    ) '^OU=Staff,DC=example,DC=com$'
+    Rule $inside @(
+        (New-Result @{ name = 'WS-0142'; sAMAccountName = 'WS-0142$'; description = 'Front desk'; objectClass = @('top', 'person', 'organizationalPerson', 'user', 'computer'); userAccountControl = 4096; distinguishedName = $pcDn })
+    ) '^OU=Workstations,DC=example,DC=com$'
+    Rule $inside @(
+        (New-Result @{ name = 'Facilities Management'; sAMAccountName = 'fac-mgmt'; description = 'Managers'; objectClass = @('top', 'group'); distinguishedName = 'CN=Facilities Management,OU=Groups,DC=example,DC=com' }),
+        (New-Result @{ name = 'Kiosk PCs'; sAMAccountName = 'kiosk-pcs'; objectClass = @('top', 'group'); distinguishedName = $kioskDn })
+    ) '^OU=Groups,DC=example,DC=com$'
+}
+function Node([string]$Name) { $ui.TvOus.Items[0].Items | Where-Object { $_.Header -eq $Name } }
+
 function Click($Button) {
     $Button.RaiseEvent((New-Object System.Windows.RoutedEventArgs ([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
 }
@@ -444,7 +551,7 @@ AppTest 'the layout loads, every control exists, and it starts on User Lookup' {
     Equal $ui.TxtStatus.Text 'Ready. Connected to dc02.example.com.'
 }
 AppTest 'the panes are separated by dividers that can be dragged' {
-    foreach ($name in 'SplitSide', 'SplitUsers', 'SplitComputers', 'SplitGroups') {
+    foreach ($name in 'SplitSide', 'SplitUsers', 'SplitComputers', 'SplitGroups', 'SplitTree') {
         True ($ui[$name] -is [System.Windows.Controls.GridSplitter]) "$name is a draggable divider"
         Equal ('' + $ui[$name].ResizeDirection) 'Columns'
         Equal ('' + $ui[$name].ResizeBehavior) 'PreviousAndNext'
@@ -471,6 +578,9 @@ AppTest 'the sidebar switches pages' {
     $ui.NavNet.IsChecked = $true
     Equal ('' + $ui.PanelNet.Visibility) 'Visible'
     Equal ('' + $ui.PanelComputers.Visibility) 'Collapsed'
+    $ui.NavTree.IsChecked = $true
+    Equal ('' + $ui.PanelTree.Visibility) 'Visible'
+    Equal ('' + $ui.PanelNet.Visibility) 'Collapsed'
     $ui.NavUsers.IsChecked = $true
     Equal ('' + $ui.PanelUsers.Visibility) 'Visible'
     Equal ('' + $ui.PanelNet.Visibility) 'Collapsed'
@@ -603,6 +713,60 @@ AppTest 'the Groups tab takes the account out of the groups selected there' {
     Click $ui.BtnLeaveGroups
     Equal (StatusColour) $Red
     True ($ui.TxtStatus.Text -like 'jrivera removed from 0 group(s); 1 failed - Facilities Management:*Access is denied*') $ui.TxtStatus.Text
+}
+AppTest 'the Groups tab finds groups and adds the account to the ones selected' {
+    Add-Groups
+    Load-User 'jrivera'
+    $west = $script:West.distinguishedName
+    Equal ('' + $ui.LbUserGroupResults.Visibility) 'Collapsed' 'no list of results until there are some'
+    True (-not $ui.BtnUserJoinGroups.IsEnabled) 'nothing to add to yet'
+    $ui.TxtUserGroupSearch.Text = 'west'
+    Click $ui.BtnUserGroupSearch
+    Equal ('' + $ui.LbUserGroupResults.Visibility) 'Visible'
+    Equal ((@($ui.LbUserGroupResults.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Sales-West Region folder permissions'
+    True ($ui.TxtStatus.Text -like '1 group(s) found. Select the ones to add jrivera to*') $ui.TxtStatus.Text
+    $ui.LbUserGroupResults.SelectedIndex = 0
+    True $ui.BtnUserJoinGroups.IsEnabled 'selecting one offers Add'
+    $script:Fake.Answer = $false
+    Click $ui.BtnUserJoinGroups
+    True (-not $script:Fake.Entries.ContainsKey($west)) 'answering No adds nothing'
+    True ($script:Fake.Confirms[0] -like 'Add jrivera to 1 group(s)?*Sales-West Region folder permissions') $script:Fake.Confirms[0]
+    $script:Fake.Answer = $true
+    $script:Fake.Jordan.memberOf = @($script:Fake.Jordan.memberOf) + $west       # what the directory reports afterwards
+    Click $ui.BtnUserJoinGroups
+    Equal (@($script:Fake.Entries[$west].Properties['member']) -join ' | ') $userDn
+    Equal $script:Fake.Entries[$west].Commits 1
+    Equal ((@($ui.LbGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ' / ') 'Facilities Management / Sales-West Region folder permissions / VPN Users' 'the list is re-read'
+    Equal $ui.TxtStatus.Text 'jrivera added to 1 group(s).'
+    Equal $script:Fake.Entries[$pcDn].Commits 0 'the computer open on the other page is untouched'
+
+    $ui.TxtUserGroupSearch.Text = 'no such group'
+    Click $ui.BtnUserGroupSearch
+    Equal ('' + $ui.LbUserGroupResults.Visibility) 'Collapsed' 'no results, no empty list'
+    Equal $ui.TxtStatus.Text "No group matches 'no such group'."
+}
+AppTest 'the primary group is listed with the others, and is not removed by mistake' {
+    Add-PrimaryGroups
+    Load-User 'jrivera'
+    Equal ((@($ui.LbGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ' / ') 'Domain Users  (primary group) / Facilities Management / VPN Users'
+    Equal $ui.TxtUserGroupCount.Text '3 group(s)'
+    True (@($script:Fake.Searches | Where-Object { $_.Filter -like '*(objectSid=S-1-5-21-1111-2222-3333-513)*' }).Count -ge 1) 'found from the domain part of the account''s SID and its primary group number'
+    $ui.LbGroups.SelectedIndex = 0
+    Click $ui.BtnLeaveGroups
+    True ($ui.TxtStatus.Text -like "That is jrivera's primary group, which cannot be removed here*") $ui.TxtStatus.Text
+    Equal $script:Fake.Confirms.Count 0 'it does not even ask'
+    $ui.LbGroups.SelectAll()
+    Click $ui.BtnLeaveGroups
+    True ($script:Fake.Confirms[0] -like 'Remove jrivera from 2 group(s)?*Facilities Management, VPN Users') "selected along with others, only the others go: $($script:Fake.Confirms[0])"
+    True (-not $script:Fake.Entries.ContainsKey('CN=Domain Users,CN=Users,DC=example,DC=com')) 'the primary group is left alone'
+
+    Load-Computer $pcDn
+    Equal ((@($ui.LbCompGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ' / ') 'Domain Computers  (primary group) / Kiosk PCs / Wired 802.1X'
+    # a computer in no other group still shows the one it is in
+    $script:Fake.Computer.Remove('memberOf')
+    Load-Computer $pcDn
+    Equal ((@($ui.LbCompGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ' / ') 'Domain Computers  (primary group)'
+    Equal $ui.TxtCompGroupCount.Text '1 group(s)'
 }
 
 Write-Host 'Attribute editor'
@@ -1058,6 +1222,7 @@ AppTest 'the Groups tab finds groups and adds the computer to the ones selected'
     $ui.TxtCompGroupSearch.Text = 'management'
     Click $ui.BtnCompGroupSearch
     Equal ((@($ui.LbCompGroupResults.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Facilities Management'
+    Equal ('' + $ui.LbCompGroupResults.Visibility) 'Visible'
     True (-not $ui.BtnCompJoinGroups.IsEnabled) 'found is not yet selected'
     $ui.LbCompGroupResults.SelectedIndex = 0
     True $ui.BtnCompJoinGroups.IsEnabled 'selecting one offers Add'
@@ -1092,6 +1257,107 @@ AppTest 'Test Ports carries the computer over to the Port Test page' {
     Equal $ui.TxtStatus.Text 'Port Test is filled in for ws-0142.example.com. Press Test.'
 }
 
+Write-Host 'Browse OUs'
+AppTest 'the tree opens on the domain and lists its containers' {
+    Add-Tree
+    $ui.NavTree.IsChecked = $true
+    Equal ('' + $ui.PanelTree.Visibility) 'Visible'
+    Equal ('' + $ui.PanelUsers.Visibility) 'Collapsed'
+    Equal $ui.TvOus.Items.Count 1
+    $root = $ui.TvOus.Items[0]
+    Equal $root.Header 'example.com'
+    Equal $root.Tag 'DC=example,DC=com'
+    True $root.IsExpanded 'the domain starts open'
+    Equal (($root.Items | ForEach-Object { $_.Header }) -join ', ') 'Computers, Groups, Staff, Users, Workstations' 'its containers, in name order'
+    $asked = $script:Fake.Searches | Where-Object { $_.Filter -like '*objectClass=organizationalUnit*' }
+    Equal @($asked).Count 1 'the domain is read once'
+    Equal $asked.Scope 'OneLevel' 'only what is directly inside'
+    True ($asked.Filter -like '*(objectClass=container)*(!(showInAdvancedViewOnly=TRUE))*') "plain containers too, but not the advanced-view ones: $($asked.Filter)"
+    Equal $ui.TxtOuName.Text 'Select a container on the left.'
+    Equal $ui.TxtStatus.Text '5 container(s) under example.com.'
+    # coming back to the page does not read it again
+    $ui.NavUsers.IsChecked = $true
+    $ui.NavTree.IsChecked = $true
+    Equal @($script:Fake.Searches | Where-Object { $_.Filter -like '*objectClass=organizationalUnit*' }).Count 1
+}
+AppTest 'a container is read when it is opened, and only once' {
+    Add-Tree
+    $ui.NavTree.IsChecked = $true
+    $staff = Node 'Staff'
+    Equal $staff.Items.Count 1 'not read yet: one stand-in so it can be opened'
+    True ($staff.Items[0] -is [string]) 'the stand-in is not a container'
+    Expand-OuNode $staff
+    Equal (($staff.Items | ForEach-Object { "$($_.Header) <$($_.Tag)>" }) -join ', ') 'Field Staff <OU=Field Staff,OU=Staff,DC=example,DC=com>'
+    Equal (LastSearch).Base 'OU=Staff,DC=example,DC=com'
+    $before = $script:Fake.Searches.Count
+    Expand-OuNode $staff
+    Equal $script:Fake.Searches.Count $before 'opening it again asks nothing'
+    $groups = Node 'Groups'
+    Expand-OuNode $groups
+    Equal $groups.Items.Count 0 'a container with nothing inside loses its + sign'
+}
+AppTest 'selecting a container lists the users, computers and groups in it' {
+    Add-Tree
+    $ui.NavTree.IsChecked = $true
+    Show-OuContents (Node 'Staff')
+    Equal $ui.TxtOuName.Text 'Staff'
+    Equal $ui.TxtOuDn.Text 'DN: OU=Staff,DC=example,DC=com'
+    Equal ((Rows $ui.DgOu | ForEach-Object { "$($_.Name) [$($_.Type)] $($_.Account)" }) -join ' / ') 'Dana Whitfield [user, disabled] dwhitfield / Jordan Rivera [user] jrivera / Northside Electric [contact] '
+    Equal $ui.TxtOuCount.Text '3 object(s)'
+    Equal $ui.TxtStatus.Text '3 object(s) in Staff.'
+    Equal (LastSearch).Scope 'OneLevel'
+    Equal (LastSearch).Base 'OU=Staff,DC=example,DC=com'
+    $ui.TxtOuFilter.Text = 'disabled'
+    Equal ((Rows $ui.DgOu | ForEach-Object { $_.Name }) -join ', ') 'Dana Whitfield' 'the filter looks at the type too'
+    Equal $ui.TxtOuCount.Text '1 of 3 object(s)'
+    $ui.TxtOuFilter.Text = 'coordinator'
+    Equal ((Rows $ui.DgOu | ForEach-Object { $_.Name }) -join ', ') 'Jordan Rivera' 'and at the description'
+
+    Show-OuContents (Node 'Workstations')
+    Equal $ui.TxtOuFilter.Text '' 'another container starts unfiltered'
+    Equal ((Rows $ui.DgOu | ForEach-Object { "$($_.Name) [$($_.Type)]" }) -join ', ') 'WS-0142 [computer]'
+    Show-OuContents (Node 'Users')
+    Equal (Rows $ui.DgOu).Count 0
+    Equal $ui.TxtStatus.Text '0 object(s) in Users.'
+}
+AppTest 'an object opens on the page for its kind' {
+    Add-Tree
+    Add-Groups
+    $ui.NavTree.IsChecked = $true
+    Show-OuContents (Node 'Staff')
+    Open-DirectoryObject (Rows $ui.DgOu | Where-Object { $_.Name -eq 'Jordan Rivera' })
+    Equal ('' + $ui.PanelUsers.Visibility) 'Visible'
+    True ([bool]$ui.NavUsers.IsChecked) 'the sidebar follows'
+    Equal $ui.TxtDisplayName.Text 'Jordan Rivera'
+    Equal $script:CurrentDn $userDn
+
+    Open-DirectoryObject (Rows $ui.DgOu | Where-Object { $_.Kind -eq 'contact' })
+    True ($ui.TxtStatus.Text -like 'Northside Electric is a contact*') $ui.TxtStatus.Text
+    Equal ('' + $ui.PanelUsers.Visibility) 'Visible' 'and nothing else changes'
+
+    Show-OuContents (Node 'Workstations')
+    Open-DirectoryObject (Rows $ui.DgOu)[0]
+    Equal ('' + $ui.PanelComputers.Visibility) 'Visible'
+    Equal $ui.TxtCompName.Text 'WS-0142'
+
+    Show-OuContents (Node 'Groups')
+    Open-DirectoryObject (Rows $ui.DgOu | Where-Object { $_.Name -eq 'Facilities Management' })
+    Equal ('' + $ui.PanelGroups.Visibility) 'Visible'
+    Equal $ui.TxtGroupName.Text 'Facilities Management'
+    Equal $ui.TxtMemberCount.Text '2 member(s)'
+    Equal ('' + $ui.PanelTree.Visibility) 'Collapsed'
+    Equal (($ui.TvOus.Items[0].Items | ForEach-Object { $_.Header }) -join ', ') 'Computers, Groups, Staff, Users, Workstations' 'the tree is still there to come back to'
+}
+AppTest 'Reload reads the tree afresh' {
+    Add-Tree
+    $ui.NavTree.IsChecked = $true
+    Show-OuContents (Node 'Staff')
+    Click $ui.BtnTreeReload
+    Equal @($script:Fake.Searches | Where-Object { $_.Filter -like '*objectClass=organizationalUnit*' -and $_.Base -eq 'DC=example,DC=com' }).Count 2
+    Equal $ui.TxtOuName.Text 'Select a container on the left.'
+    Equal (Rows $ui.DgOu).Count 0
+}
+
 Write-Host 'Network adapters'
 AppTest 'the page lists this machine''s adapters' {
     $ui.NavNet.IsChecked = $true
@@ -1099,26 +1365,123 @@ AppTest 'the page lists this machine''s adapters' {
     $rows = Rows $ui.DgNet
     True ($rows.Count -ge 1) 'the machine running the tests has an adapter'
     True ([bool]$rows[0].Name) 'with a name'
-    True ($ui.TxtStatus.Text -like "$($rows.Count) adapter(s) on this computer.*") $ui.TxtStatus.Text
+    Equal $ui.TxtStatus.Text "$($rows.Count) adapter(s) on this computer."
     True ($ui.TxtNetNote.Text -like '*administrator*') $ui.TxtNetNote.Text
-    Equal $script:Fake.Started.Count 0 'looking at the page starts nothing'
+    True (-not $ui.BtnNetEdit.IsEnabled -and -not $ui.BtnNetToggle.IsEnabled) 'nothing to change until an adapter is selected'
+    Equal $script:Fake.Netsh.Count 0 'looking at the page changes nothing'
 }
-AppTest 'the button opens Network Connections with administrator rights' {
+AppTest 'IP settings open with what the adapter has now' {
+    Add-Adapters
+    $ui.NavNet.IsChecked = $true
+    Equal ((Rows $ui.DgNet | ForEach-Object { "$($_.Name) $($_.Status)" }) -join ', ') 'Ethernet up, Ethernet 2 not connected, Wi-Fi disabled'
+    Show-NetEditor (Adapter 'Ethernet')
+    Equal ('' + $ui.NetEditor.Visibility) 'Visible'
+    Equal $ui.TxtNetEditName.Text 'IP settings   of Ethernet'
+    True ([bool]$ui.ChkNetDhcp.IsChecked -and [bool]$ui.ChkNetDnsAuto.IsChecked) 'automatic address and DNS are ticked'
+    Equal "$($ui.TxtNetIp.Text) $($ui.TxtNetMask.Text) $($ui.TxtNetGw.Text) $($ui.TxtNetDns1.Text) $($ui.TxtNetDns2.Text)" '10.20.4.57 255.255.255.0 10.20.4.1 10.20.0.11 10.20.0.12'
+    True (-not $ui.TxtNetIp.IsEnabled -and -not $ui.TxtNetDns1.IsEnabled) 'the boxes are greyed out while it is automatic'
+    Click $ui.BtnNetApply
+    Equal $script:Fake.Netsh.Count 0 'applying without a change runs nothing'
+    Equal $ui.TxtStatus.Text 'Nothing was changed.'
+    Equal ('' + $ui.NetEditor.Visibility) 'Collapsed'
+
+    Show-NetEditor (Adapter 'Ethernet 2')
+    True (-not [bool]$ui.ChkNetDhcp.IsChecked -and -not [bool]$ui.ChkNetDnsAuto.IsChecked) 'a fixed address shows as fixed'
+    Equal "$($ui.TxtNetIp.Text) $($ui.TxtNetMask.Text) [$($ui.TxtNetGw.Text)] $($ui.TxtNetDns1.Text) [$($ui.TxtNetDns2.Text)]" '192.168.50.10 255.255.255.0 [] 192.168.50.1 []'
+    True ($ui.TxtNetIp.IsEnabled -and $ui.TxtNetDns1.IsEnabled) 'and its boxes can be typed in'
+    True (-not $ui.ChkNetDnsAuto.IsEnabled) 'automatic DNS is not offered with a fixed address'
+    Click $ui.BtnNetCancel
+    Equal ('' + $ui.NetEditor.Visibility) 'Collapsed'
+
+    Show-NetEditor (Adapter 'Wi-Fi')
+    Equal $ui.TxtStatus.Text 'Wi-Fi is disabled. Enable it first.'
+    Equal ('' + $ui.NetEditor.Visibility) 'Collapsed'
+}
+AppTest 'a fixed address is checked, confirmed, then set with netsh' {
+    Add-Adapters
+    $ui.NavNet.IsChecked = $true
+    Show-NetEditor (Adapter 'Ethernet')
+    Tick $ui.ChkNetDhcp $false
+    True ($ui.TxtNetIp.IsEnabled -and $ui.TxtNetDns1.IsEnabled) 'unticking DHCP opens the boxes, DNS included'
+    $ui.TxtNetIp.Text = '10.20.4'
+    Click $ui.BtnNetApply
+    True ($ui.TxtStatus.Text -like "'10.20.4' is not an IPv4 address*") $ui.TxtStatus.Text
+    Equal $script:Fake.Netsh.Count 0 'nothing runs for a bad address'
+    Equal ('' + $ui.NetEditor.Visibility) 'Visible' 'and the editor stays open'
+
+    $ui.TxtNetIp.Text = '10.20.4.99'; $ui.TxtNetMask.Text = '23'; $ui.TxtNetGw.Text = '10.20.4.1'
+    $ui.TxtNetDns1.Text = '10.20.0.11'; $ui.TxtNetDns2.Text = ''
+    $script:Fake.Answer = $false
+    Click $ui.BtnNetApply
+    Equal $script:Fake.Netsh.Count 0 'answering No runs nothing'
+    $asked = $script:Fake.Confirms[0]
+    True ($asked -like "Change the IPv4 settings of 'Ethernet'?*netsh interface ipv4 set address name=`"Ethernet`" source=static address=10.20.4.99 mask=255.255.254.0 gateway=10.20.4.1*netsh interface ipv4 set dnsservers*") "the question shows the exact commands: $asked"
+    True ($asked -like '*the connection may drop*') 'and warns that a connected adapter may drop'
+
+    $script:Fake.Answer = $true
+    Click $ui.BtnNetApply
+    Equal ($script:Fake.Netsh -join ' | ') 'interface ipv4 set address name="Ethernet" source=static address=10.20.4.99 mask=255.255.254.0 gateway=10.20.4.1 | interface ipv4 set dnsservers name="Ethernet" source=static address=10.20.0.11 register=primary validate=no'
+    Equal $ui.TxtStatus.Text 'IPv4 settings of Ethernet changed.'
+    Equal (StatusColour) $Green
+    Equal ('' + $ui.NetEditor.Visibility) 'Collapsed'
+}
+AppTest 'going back to automatic, and what netsh says when it refuses' {
+    Add-Adapters
+    $ui.NavNet.IsChecked = $true
+    Show-NetEditor (Adapter 'Ethernet 2')
+    Tick $ui.ChkNetDhcp $true
+    True $ui.ChkNetDnsAuto.IsEnabled 'automatic DNS is offered again'
+    Tick $ui.ChkNetDnsAuto $true
+    $script:Fake.NetshOutput = "`r`nThe requested operation requires elevation (Run as administrator).`r`n`r`n"
+    Click $ui.BtnNetApply
+    Equal ($script:Fake.Netsh -join ' | ') 'interface ipv4 set address name="Ethernet 2" source=dhcp | interface ipv4 set dnsservers name="Ethernet 2" source=dhcp'
+    Equal $ui.TxtStatus.Text 'netsh reported: The requested operation requires elevation (Run as administrator).'
+    Equal (StatusColour) $Red
+    Equal ('' + $ui.NetEditor.Visibility) 'Visible' 'the editor stays open so it can be tried again'
+    True ($script:Fake.Confirms[0] -notlike '*may drop*') 'no warning for an adapter that is not connected'
+
+    # the administrator prompt answered No
+    $script:Fake.NetshError = New-Object System.ComponentModel.Win32Exception 1223
+    Click $ui.BtnNetApply
+    Equal $ui.TxtStatus.Text 'Nothing was changed: the administrator prompt was cancelled.'
+    $script:Fake.NetshError = $null; $script:Fake.NetshOutput = "Ok.`r`n"
+    Click $ui.BtnNetApply
+    Equal $ui.TxtStatus.Text 'IPv4 settings of Ethernet 2 changed.'
+}
+AppTest 'an adapter is disabled after a question, and enabled without one' {
+    Add-Adapters
+    $ui.NavNet.IsChecked = $true
+    $script:Fake.Answer = $false
+    Switch-Adapter (Adapter 'Ethernet')
+    Equal $script:Fake.Netsh.Count 0 'answering No runs nothing'
+    True ($script:Fake.Confirms[0] -like "Disable 'Ethernet'?*the network connection will be lost*") $script:Fake.Confirms[0]
+    $script:Fake.Answer = $true
+    Switch-Adapter (Adapter 'Ethernet')
+    Equal $script:Fake.Netsh[0] 'interface set interface name="Ethernet" admin=disabled'
+    Equal $ui.TxtStatus.Text 'Ethernet disabled.'
+    $before = $script:Fake.Confirms.Count
+    Switch-Adapter (Adapter 'Wi-Fi')
+    Equal $script:Fake.Netsh[1] 'interface set interface name="Wi-Fi" admin=enabled'
+    Equal $script:Fake.Confirms.Count $before 'enabling is not confirmed'
+    Equal $ui.TxtStatus.Text 'Wi-Fi enabled.'
+}
+AppTest 'Network Connections is opened the ordinary way, and not at all as another account' {
     $ui.NavNet.IsChecked = $true
     Click $ui.BtnNetOpen
     Equal $script:Fake.Started.Count 1
     True ($script:Fake.Started[0] -like '*\System32\control.exe ncpa.cpl') $script:Fake.Started[0]
-    Equal $ui.TxtStatus.Text 'Network Connections opened with administrator rights.'
+    True ($ui.TxtStatus.Text -like 'Network Connections opened.*') $ui.TxtStatus.Text
 
-    # the administrator prompt was answered No
-    $script:Fake.StartError = New-Object System.ComponentModel.Win32Exception 1223
+    # running as a separate administrator account: Windows would refuse, so it is not tried
+    $script:Fake.AppUser = 'EXAMPLE\adm.jrivera'
     Click $ui.BtnNetOpen
-    Equal $ui.TxtStatus.Text 'Not opened: the administrator prompt was cancelled.'
-    # anything else is reported as the failure it is
-    $script:Fake.StartError = New-Object System.ComponentModel.Win32Exception 5
-    Click $ui.BtnNetOpen
+    Equal $script:Fake.Started.Count 1 'nothing is started'
+    True ($ui.TxtStatus.Text -like 'Windows opens Network Connections only for the account signed in to this PC (EXAMPLE\jrivera), and this app is running as EXAMPLE\adm.jrivera.*') $ui.TxtStatus.Text
     Equal (StatusColour) $Red
-    True ($ui.TxtStatus.Text -like 'Could not open Network Connections:*') $ui.TxtStatus.Text
+    # when the signed-in account cannot be told, it is simply tried
+    $script:Fake.DesktopUser = ''
+    Click $ui.BtnNetOpen
+    Equal $script:Fake.Started.Count 2
 }
 
 Write-Host 'Port test'
@@ -1195,17 +1558,19 @@ if ($Screenshots) {
         try { $png.Save($file) } finally { $file.Close() }
     }
 
-    function Shot([string]$Name, [scriptblock]$Arrange, [int]$Width = 0) {
-        $script:ShotName = $Name; $script:ShotBody = $Arrange; $script:ShotWidth = $Width
+    function Shot([string]$Name, [scriptblock]$Arrange, [int]$Width = 0, [int]$Height = 0) {
+        $script:ShotName = $Name; $script:ShotBody = $Arrange; $script:ShotWidth = $Width; $script:ShotHeight = $Height
         Test "picture: $Name" -NeedsWindows {
             Reset-Fake
             # a long path, so the DN line has to wrap
             Add-Jordan @{ distinguishedName = 'CN=Jordan Rivera,OU=Field Staff,OU=Users,OU=Head Office,OU=Regions,DC=example,DC=com' }
             Add-Groups
             Add-Computer
+            Add-PrimaryGroups
             . $app -NoShow -TestSetup $FakeSetup
             $ui.TxtWhoAmI.Text = 'Signed in as EXAMPLE\your.name'
             if ($script:ShotWidth) { $Window.Width = $script:ShotWidth }
+            if ($script:ShotHeight) { $Window.Height = $script:ShotHeight }
             $Window.ShowActivated = $false
             $Window.Show()
             try { . $script:ShotBody; Save-Screen $script:ShotName }
@@ -1214,6 +1579,12 @@ if ($Screenshots) {
     }
 
     Shot 'users' { $ui.TxtSearch.Text = 'riv'; Click $ui.BtnSearch }
+    Shot 'users-groups' {
+        $ui.TxtSearch.Text = 'riv'; Click $ui.BtnSearch
+        $ui.TabsUser.SelectedIndex = 1
+        $ui.TxtUserGroupSearch.Text = 'west'; Click $ui.BtnUserGroupSearch
+        $ui.LbUserGroupResults.SelectedIndex = 0
+    }
     Shot 'users-narrow' {
         # the hard case for the DN line: a name with a comma in it, in the smallest window
         $script:Fake.Jordan.distinguishedName = 'CN=Rivera\, Jordan,OU=Field Staff,OU=Users,OU=Head Office,OU=Regions,DC=corp,DC=example,DC=com'
@@ -1253,19 +1624,46 @@ if ($Screenshots) {
         $ui.LbCompGroupResults.SelectedIndex = 0
     }
     Shot 'computers-narrow' {
+        # the smallest window, on the Groups tab: the list of groups must still be there
         $ui.NavComputers.IsChecked = $true
         $ui.TxtCompSearch.Text = 'ws-01'; Click $ui.BtnCompSearch
-    } -Width 900
+        $ui.TabsComp.SelectedIndex = 1
+        $ui.TxtCompGroupSearch.Text = 'management'; Click $ui.BtnCompGroupSearch
+        $Window.Dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [action] { })
+        True ($ui.LbCompGroups.ActualHeight -ge 70) "the list of groups keeps its room: $($ui.LbCompGroups.ActualHeight)"
+    } -Width 900 -Height 600
     Shot 'network-adapters' {
+        Add-Adapters                       # stand-ins, so the picture does not show the test machine's own addresses
         $ui.NavNet.IsChecked = $true
-        # stand-in rows, so the picture does not show the test machine's own addresses
-        $row = { param($n, $s, $a, $g, $d, $src, $m, $dev) [pscustomobject]@{ Name = $n; Status = $s; Address = $a; Gateway = $g; Dns = $d; Source = $src; Mac = $m; Device = $dev } }
-        $ui.DgNet.ItemsSource = @(
-            (& $row 'Ethernet' 'up' '10.20.4.57/24' '10.20.4.1' '10.20.0.11, 10.20.0.12' 'DHCP' '00-1B-44-11-3A-B7' 'Intel(R) Ethernet Connection I219-LM'),
-            (& $row 'Wi-Fi' 'not connected' '' '' '' 'DHCP' '00-1B-44-11-3A-B8' 'Intel(R) Wi-Fi 6 AX201 160MHz'),
-            (& $row 'Ethernet 2' 'not connected' '192.168.50.10/24' '' '' 'manual' '00-E0-4C-68-02-9D' 'Realtek USB GbE Family Controller')
-        )
-        Set-Status '3 adapter(s) on this computer. Disabled ones are only listed in Network Connections.'
+        # the window is really drawn here, so a row can be selected the way a click would
+        $ui.DgNet.SelectedIndex = 0
+        True $ui.BtnNetEdit.IsEnabled 'selecting an adapter offers Change IP Settings'
+        Equal $ui.BtnNetToggle.Content 'Disable'
+        $ui.DgNet.SelectedIndex = 2
+        Equal $ui.BtnNetToggle.Content 'Enable' 'a disabled adapter offers Enable'
+        $ui.DgNet.SelectedIndex = 0
+    }
+    Shot 'network-settings' {
+        Add-Adapters
+        $ui.NavNet.IsChecked = $true
+        $ui.DgNet.SelectedIndex = 1
+        Click $ui.BtnNetEdit
+        Equal $ui.TxtNetEditName.Text 'IP settings   of Ethernet 2' 'the button opens the selected adapter'
+    }
+    Shot 'browse-ous' {
+        Add-Tree
+        $ui.NavTree.IsChecked = $true
+        $Window.Dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [action] { })
+        # drawn for real: opening and selecting happen the way clicks make them happen
+        $staff = Node 'Staff'
+        $staff.IsExpanded = $true
+        Equal (($staff.Items | ForEach-Object { $_.Header }) -join ', ') 'Field Staff' 'opening a container reads what is inside it'
+        $staff.IsSelected = $true
+        $Window.Dispatcher.Invoke([System.Windows.Threading.DispatcherPriority]::ApplicationIdle, [action] { })
+        Equal $ui.TxtOuName.Text 'Staff' 'selecting a container lists its contents'
+        Equal (Rows $ui.DgOu).Count 3
+        $ui.DgOu.SelectedIndex = 1
+        True $ui.BtnOuOpen.IsEnabled 'selecting an object offers Open'
     }
     Shot 'port-test' {
         $ui.NavPorts.IsChecked = $true
