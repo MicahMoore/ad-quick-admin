@@ -1,0 +1,702 @@
+# Self-contained tests - no test framework needed.
+#
+#   powershell -File .\tests\Run-Tests.ps1        (Windows PowerShell 5.1)
+#   pwsh ./tests/Run-Tests.ps1                    (PowerShell 7)
+#
+# Nothing here touches a real directory. The app is started with stand-ins for
+# Active Directory and for its dialogs (see $FakeSetup), its window is built but
+# never shown, and the tests then press its buttons and read its controls.
+#
+# The first group of tests runs anywhere. The rest need Windows, because the
+# window itself does; on other systems they are reported as skipped.
+
+$ErrorActionPreference = 'Stop'
+$app = Join-Path (Split-Path -Parent $PSScriptRoot) 'AD-QuickAdmin.ps1'
+$onWindows = ($env:OS -eq 'Windows_NT')
+
+$script:Passed = 0
+$script:Skipped = 0
+$script:Failed = New-Object System.Collections.ArrayList
+
+function Test([string]$Name, [scriptblock]$Body, [switch]$NeedsWindows) {
+    if ($NeedsWindows -and -not $onWindows) { $script:Skipped++; Write-Host "  skip  $Name"; return }
+    try { & $Body; $script:Passed++; Write-Host "  ok    $Name" }
+    catch {
+        [void]$script:Failed.Add($Name)
+        Write-Host "  FAIL  $Name" -ForegroundColor Red
+        Write-Host "        $($_.Exception.Message)" -ForegroundColor Red
+        Write-Host ("        " + (($_.ScriptStackTrace -split "`n" | Select-Object -First 3) -join "`n        "))
+    }
+}
+function Equal($Actual, $Expected, [string]$What = 'value') {
+    $a = ($Actual | Out-String).Trim(); $e = ($Expected | Out-String).Trim()
+    if ($a -cne $e) { throw "$What`n        expected: $e`n        actual:   $a" }
+}
+function True($Condition, [string]$What = 'condition') { if (-not $Condition) { throw "Expected true: $What" } }
+
+# ---------------------------------------------------------------- the script --
+$tokens = $null; $parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($app, [ref]$tokens, [ref]$parseErrors)
+$source = [System.IO.File]::ReadAllText($app)
+$xamlStart = $source.IndexOf("`$xaml = @'") + "`$xaml = @'".Length
+$xamlText = $source.Substring($xamlStart, $source.IndexOf("`n'@", $xamlStart) - $xamlStart).Trim()
+$codeAfterLayout = $source.Substring($source.IndexOf("`n'@", $xamlStart))
+
+function Import-AppFunction([string[]]$Names) {
+    # Returns the text of single functions from the app, so their logic can be
+    # tested without starting it.
+    foreach ($n in $Names) {
+        $fn = $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $true) | Select-Object -First 1
+        if (-not $fn) { throw "The app has no function called $n." }
+        $fn.Extent.Text
+    }
+}
+
+Write-Host ''
+Write-Host 'The script itself'
+Test 'it parses without errors' {
+    Equal $parseErrors.Count 0 (($parseErrors | ForEach-Object { "line $($_.Extent.StartLineNumber): $($_.Message)" }) -join '; ')
+}
+Test 'it carries a version number the release workflow can read' {
+    True ($source -match "(?m)^\`$script:AppVersion = '(\d+\.\d+\.\d+)'") 'a line like $script:AppVersion = ''1.2.3'''
+}
+Test 'the window layout is well-formed and has every control the code uses' {
+    $xml = [xml]$xamlText
+    $names = @{}
+    foreach ($node in $xml.SelectNodes('//*[@*[local-name()="Name"]]')) {
+        # names inside templates belong to the template, not the window
+        $inTemplate = $false
+        for ($p = $node; $p -and $p.NodeType -eq 'Element'; $p = $p.ParentNode) {
+            if ($p.LocalName -eq 'ControlTemplate' -or $p.LocalName -eq 'DataTemplate') { $inTemplate = $true }
+        }
+        if (-not $inTemplate) { $names[$node.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml')] = $true }
+    }
+    $used = [regex]::Matches($codeAfterLayout, '\$ui\.([A-Za-z]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+    $missing = @($used | Where-Object { -not $names.ContainsKey($_) })
+    Equal ($missing -join ', ') '' 'controls the code uses but the layout lacks'
+    $keys = [regex]::Matches($xamlText, 'x:Key="([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
+    $refs = [regex]::Matches($xamlText, '\{StaticResource ([A-Za-z]+)\}') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+    Equal ((@($refs | Where-Object { $keys -notcontains $_ })) -join ', ') '' 'styles or colours that are used but not defined'
+}
+Test 'nothing organisation-specific is left in it' {
+    True ($source -notmatch '(?i)\.local\b') 'no internal domain names (examples use example.com)'
+}
+
+Write-Host 'Logic that needs no window'
+. ([scriptblock]::Create((Import-AppFunction 'ConvertTo-LdapSafe', 'ConvertTo-AttrValue', 'Format-LdapValue', 'New-RandomPassword') -join "`n"))
+$script:FileTimeAttrs = @('pwdlastset', 'lastlogontimestamp', 'lastlogon', 'badpasswordtime', 'lockouttime', 'accountexpires', 'lastlogoff')
+
+Test 'search text is escaped before it goes into an LDAP filter' {
+    Equal (ConvertTo-LdapSafe 'a*(b)\c') 'a\2a\28b\29\5cc'
+    Equal (ConvertTo-LdapSafe 'plain name') 'plain name'
+}
+Test 'typed attribute values are checked and converted' {
+    $text = @{ Name = 'title'; Key = 'title'; Kind = 'text' }
+    $bool = @{ Name = 'msNPAllowDialin'; Key = 'msnpallowdialin'; Kind = 'bool' }
+    $int  = @{ Name = 'userAccountControl'; Key = 'useraccountcontrol'; Kind = 'int' }
+    $big  = @{ Name = 'accountExpires'; Key = 'accountexpires'; Kind = 'large' }
+    $num  = @{ Name = 'maxStorage'; Key = 'maxstorage'; Kind = 'large' }
+    $refused = { param($edit, $line) try { [void](ConvertTo-AttrValue $edit $line); '' } catch { $_.Exception.Message } }
+
+    Equal (ConvertTo-AttrValue $text 'Senior Analyst').Value 'Senior Analyst'
+    True ((ConvertTo-AttrValue $bool 'true').Value -eq $true) 'true'
+    True ((ConvertTo-AttrValue $bool 'FALSE').Value -eq $false) 'FALSE'
+    Equal (ConvertTo-AttrValue $bool 'yes').Text 'TRUE'
+    True ((& $refused $bool 'maybe') -like '*TRUE or FALSE*') 'a bad boolean is refused'
+    Equal (ConvertTo-AttrValue $int '514').Value 514
+    True ((ConvertTo-AttrValue $int '514').Value -is [int]) 'integers are stored as integers'
+    True ((& $refused $int '5.5') -like '*whole number*') 'a fraction is refused'
+    Equal (ConvertTo-AttrValue $big '0').Value 0
+    Equal (ConvertTo-AttrValue $big '-1').Value -1
+    True ((& $refused $num '12/31/2027') -like '*whole number*') 'dates are only read for date attributes'
+    True ((& $refused $big 'next week') -like '*or a date*') 'the message for a date attribute mentions dates'
+}
+Test 'stored values are shown readably' {
+    Equal (Format-LdapValue 'title' 'Analyst') 'Analyst'
+    Equal (Format-LdapValue 'title' $null) ''
+    Equal (Format-LdapValue 'accountexpires' ([long]0)) 'never / not set'
+    Equal (Format-LdapValue 'accountexpires' ([long]9223372036854775807)) 'never / not set'
+    $when = (Get-Date -Year 2027 -Month 6 -Day 15 -Hour 9 -Minute 30 -Second 0)
+    Equal (Format-LdapValue 'pwdlastset' ([long]$when.ToFileTime())) $when.ToString('MMM d, yyyy h:mm tt')
+    Equal (Format-LdapValue 'logoncount' ([long]42)) '42' 'a large number that is not a date stays a number'
+    Equal (Format-LdapValue 'thumbnailphoto' ([byte[]](1, 2, 3))) '<binary, 3 bytes>'
+    Equal (Format-LdapValue 'objectguid' ([guid]'8a1f4f0e-5d3c-4c3a-9b0a-0123456789ab').ToByteArray()) '8a1f4f0e-5d3c-4c3a-9b0a-0123456789ab'
+}
+Test 'generated passwords have the asked length and character classes' {
+    foreach ($len in 8, 16, 40) {
+        $p = New-RandomPassword -Length $len
+        Equal $p.Length $len "length $len"
+        True ($p -cmatch '[a-z]' -and $p -cmatch '[A-Z]' -and $p -match '\d' -and $p -match '[!@#$%^*\-_=+?]') "lower, upper, digit and symbol in '$p'"
+        True ($p -cnotmatch '[lIO01o]') "no look-alike characters in '$p'"
+    }
+    $plain = New-RandomPassword -Length 30 -Symbols $false
+    True ($plain -match '^[A-Za-z0-9]+$') "no symbols when they are turned off: '$plain'"
+}
+
+# ------------------------------------------------- stand-ins for the directory --
+# Small types shaped like the parts of System.DirectoryServices the app uses.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections;
+using System.Collections.Generic;
+namespace AdqaTest {
+    // the values of one attribute
+    public class Values : ArrayList {
+        public object Value {
+            get { if (Count == 0) return null; if (Count == 1) return this[0]; return ToArray(); }
+            set {
+                Clear();
+                if (value == null) return;
+                IEnumerable many = value as IEnumerable;
+                if (many != null && !(value is string) && !(value is byte[])) { foreach (object x in many) base.Add(x); }
+                else base.Add(value);
+            }
+        }
+    }
+    // the attributes of an entry or of a search result; names are not case-sensitive
+    public class Props {
+        Dictionary<string, Values> d = new Dictionary<string, Values>(StringComparer.OrdinalIgnoreCase);
+        public Values this[string name] {
+            get { Values v; if (!d.TryGetValue(name, out v)) { v = new Values(); d[name] = v; } return v; }
+        }
+        public bool Contains(string name) { Values v; return d.TryGetValue(name, out v) && v.Count > 0; }
+        public ICollection PropertyNames {
+            get { List<string> names = new List<string>(); foreach (KeyValuePair<string, Values> k in d) if (k.Value.Count > 0) names.Add(k.Key); return names; }
+        }
+    }
+    // an entry that can be written to; it remembers what was done to it
+    public class Entry {
+        public string Path = "";
+        public Props Properties = new Props();
+        public int Commits = 0;
+        public List<string> Calls = new List<string>();
+        public bool FailCommit = false;
+        public void CommitChanges() { if (FailCommit) throw new InvalidOperationException("The server is unwilling to process the request."); Commits++; }
+        public void RefreshCache() { }
+        public void RefreshCache(object names) { }
+        public object Invoke(string method, object[] args) { Calls.Add(method + ":" + string.Join(",", args)); return null; }
+        public void Dispose() { }
+    }
+}
+'@
+
+function New-Result([hashtable]$Values) {
+    # one search result
+    $p = New-Object AdqaTest.Props
+    foreach ($k in $Values.Keys) { $p[$k.ToLowerInvariant()].Value = $Values[$k] }
+    [pscustomobject]@{ Properties = $p }
+}
+
+function Find-Fake([string]$Filter, [string]$Base, [string]$Scope) {
+    # Answers a search from the rules a test has set up; every search is logged.
+    [void]$script:Fake.Searches.Add(@{ Filter = $Filter; Base = $Base; Scope = $Scope })
+    foreach ($rule in $script:Fake.Rules) {
+        if ($Filter -match $rule.Filter -and (-not $rule.Base -or $Base -match $rule.Base)) {
+            if ($rule.Results -is [scriptblock]) { return @(& $rule.Results $Filter) }
+            return @($rule.Results)
+        }
+    }
+    return @()
+}
+function Rule([string]$Filter, $Results, [string]$Base) {
+    [void]$script:Fake.Rules.Add(@{ Filter = $Filter; Base = $Base; Results = $Results })
+}
+function LastSearch { $script:Fake.Searches[$script:Fake.Searches.Count - 1] }
+
+# Runs inside the app, straight after it has defined its own versions of these.
+$FakeSetup = {
+    function New-DirEntry {
+        param([string]$Path)
+        $f = $script:Fake
+        if ($Path -eq 'RootDSE') {
+            # which DC answers: the one named in the LDAP prefix, else whichever is "automatic"
+            $dc = $f.AutoDc
+            if ($script:LdapPrefix -match '^LDAP://([^/]+)/$') { $dc = $Matches[1] }
+            if (-not $dc -or $f.Down -contains $dc -or -not $f.Dcs.ContainsKey($dc)) { throw 'The server is not operational.' }
+            $e = New-Object AdqaTest.Entry
+            $e.Properties['defaultNamingContext'].Value = 'DC=example,DC=com'
+            $e.Properties['configurationNamingContext'].Value = 'CN=Configuration,DC=example,DC=com'
+            $e.Properties['schemaNamingContext'].Value = 'CN=Schema,CN=Configuration,DC=example,DC=com'
+            $e.Properties['dnsHostName'].Value = $dc
+            $e.Properties['serverName'].Value = "CN=$(($dc -split '\.')[0].ToUpper()),CN=Servers,CN=$($f.Dcs[$dc]),CN=Sites,CN=Configuration,DC=example,DC=com"
+            return $e
+        }
+        if (-not $f.Entries.ContainsKey($Path)) { $f.Entries[$Path] = New-Object AdqaTest.Entry; $f.Entries[$Path].Path = $Path }
+        return $f.Entries[$Path]
+    }
+    function New-Searcher {
+        param([string]$Filter, [string[]]$Props, [string]$Base = $script:DefaultNC, [string]$Scope = 'Subtree')
+        $s = [pscustomobject]@{ Filter = $Filter; Base = $Base; SearchScope = $Scope; SizeLimit = 100; PageSize = 0 }
+        Add-Member -InputObject $s -MemberType ScriptMethod -Name FindAll -Value { , @(Find-Fake $this.Filter $this.Base $this.SearchScope) }
+        Add-Member -InputObject $s -MemberType ScriptMethod -Name FindOne -Value { $all = @(Find-Fake $this.Filter $this.Base $this.SearchScope); if ($all.Count) { $all[0] } else { $null } }
+        $s
+    }
+    function Confirm-Action {
+        param([string]$Text, [string]$Title = 'Confirm', [string]$Icon = 'Question')
+        [void]$script:Fake.Confirms.Add($Text)
+        [bool]$script:Fake.Answer
+    }
+    function Get-SavePath { param([string]$DefaultName) $script:Fake.SaveName = $DefaultName; $script:Fake.SavePath }
+    function Set-ClipboardText { param([string]$Text) $script:Fake.Clipboard = $Text }
+}
+
+$userDn = 'CN=Jordan Rivera,OU=Staff,DC=example,DC=com'
+function Reset-Fake {
+    $script:Fake = @{
+        Dcs = @{ 'dc01.example.com' = 'HQ'; 'dc02.example.com' = 'HQ'; 'dc03.example.com' = 'Branch' }
+        AutoDc = 'dc02.example.com'; Down = @()
+        Entries = @{}; Rules = (New-Object System.Collections.ArrayList); Searches = (New-Object System.Collections.ArrayList)
+        Answer = $true; Confirms = (New-Object System.Collections.ArrayList)
+        SavePath = $null; SaveName = $null; Clipboard = $null
+    }
+}
+function Add-Jordan([hashtable]$With = @{}) {
+    # A user to work on: enabled, locked out, password good until 2099.
+    $values = @{
+        distinguishedName = $userDn; sAMAccountName = 'jrivera'; displayName = 'Jordan Rivera'; name = 'Jordan Rivera'
+        userPrincipalName = 'jrivera@example.com'; userAccountControl = 512; title = 'Facilities Coordinator'
+        department = 'Facilities'; mail = 'jrivera@example.com'; badPwdCount = 5
+        pwdLastSet = [long](Get-Date).AddDays(-30).ToFileTime(); lastLogonTimestamp = [long](Get-Date).AddDays(-1).ToFileTime()
+        memberOf = @('CN=Facilities Management,OU=Groups,DC=example,DC=com', 'CN=VPN Users,OU=Groups,DC=example,DC=com')
+        objectGUID = ([guid]'8a1f4f0e-5d3c-4c3a-9b0a-0123456789ab').ToByteArray()
+        'msDS-User-Account-Control-Computed' = 16          # locked out
+        'msDS-UserPasswordExpiryTimeComputed' = [long](Get-Date -Year 2099 -Month 1 -Day 1).ToFileTime()
+    }
+    foreach ($k in $With.Keys) { $values[$k] = $With[$k] }
+    $script:Fake.Jordan = $values
+    Rule 'sAMAccountName=jrivera\)\)$' { New-Result $script:Fake.Jordan }
+    Rule '\(anr=riv' { New-Result @{ displayName = 'Jordan Rivera'; name = 'Jordan Rivera'; sAMAccountName = 'jrivera'; distinguishedName = $userDn } }
+    # what the directory says the account may hold, and what we may write
+    $entry = New-Object AdqaTest.Entry
+    $entry.Path = $userDn
+    $entry.Properties['userAccountControl'].Value = $values.userAccountControl
+    $entry.Properties['allowedAttributes'].Value = @('accountExpires', 'badPwdCount', 'cn', 'department', 'description', 'displayName', 'distinguishedName', 'mail', 'manager', 'memberOf', 'msNPAllowDialin', 'name', 'objectGUID', 'otherTelephone', 'pwdLastSet', 'sAMAccountName', 'thumbnailPhoto', 'title', 'userAccountControl', 'userPrincipalName', 'whenCreated')
+    $entry.Properties['allowedAttributesEffective'].Value = @('accountExpires', 'department', 'description', 'displayName', 'mail', 'manager', 'msNPAllowDialin', 'otherTelephone', 'pwdLastSet', 'sAMAccountName', 'thumbnailPhoto', 'title', 'userAccountControl', 'userPrincipalName', 'whenCreated')
+    $script:Fake.Entries[$userDn] = $entry
+    # the schema, for the attributes the tests edit
+    $schema = @{
+        title = '2.5.5.12,1'; description = '2.5.5.12,0'; otherTelephone = '2.5.5.12,0'; manager = '2.5.5.1,1'
+        msNPAllowDialin = '2.5.5.8,1'; userAccountControl = '2.5.5.9,1'; accountExpires = '2.5.5.16,1'
+        thumbnailPhoto = '2.5.5.10,1'; whenCreated = '2.5.5.11,1'; sAMAccountName = '2.5.5.12,1'
+    }
+    foreach ($a in $schema.Keys) {
+        $parts = $schema[$a] -split ','
+        Rule "lDAPDisplayName=$a\)" (New-Result @{ attributeSyntax = $parts[0]; isSingleValued = ($parts[1] -eq '1') }) 'CN=Schema'
+    }
+    # reading one attribute of the account as stored
+    Rule '^\(objectClass=\*\)$' { New-Result $script:Fake.Jordan } 'CN=Jordan Rivera'
+}
+
+function Click($Button) {
+    $Button.RaiseEvent((New-Object System.Windows.RoutedEventArgs ([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+}
+function Tick($Box, [bool]$On) { $Box.IsChecked = $On; Click $Box }
+function Rows($Grid) { @($Grid.ItemsSource) }
+function Attr([string]$Name) { $script:AttrList | Where-Object { $_.Name -eq $Name } | Select-Object -First 1 }
+function StatusColour { ('' + $ui.TxtStatus.Foreground).ToUpperInvariant() }
+$Red = '#FFFF6B68'; $Green = '#FF8FD68F'
+
+function AppTest([string]$Name, [scriptblock]$Body) {
+    # Starts the app afresh, with the stand-ins, then runs the test inside it.
+    $script:AppBody = $Body
+    Test $Name -NeedsWindows {
+        Reset-Fake
+        Add-Jordan
+        . $app -NoShow -TestSetup $FakeSetup
+        True ($null -ne $Window) 'the window was built'
+        . $script:AppBody
+    }
+}
+
+Write-Host 'The window'
+AppTest 'the layout loads, every control exists, and it starts on User Lookup' {
+    foreach ($name in @($ui.Keys)) {
+        if ($name -in 'bd', 'box', 'PART_Track', 'PART_ContentHost') { continue }      # template parts
+        True ($null -ne $ui[$name]) "control $name exists in the built window"
+    }
+    Equal $Window.Title "AD Quick Admin $($script:AppVersion)"
+    Equal ('' + $ui.PanelUsers.Visibility) 'Visible'
+    Equal ('' + $ui.PanelGroups.Visibility) 'Collapsed'
+    Equal ('' + $ui.DcPicker.Visibility) 'Collapsed'
+    Equal ('' + $ui.AttrEditor.Visibility) 'Collapsed'
+    Equal $ui.TxtDomain.Text 'example.com'
+    Equal $ui.TxtStatus.Text 'Ready. Connected to dc02.example.com.'
+}
+AppTest 'the sidebar switches pages' {
+    $ui.NavGroups.IsChecked = $true
+    Equal ('' + $ui.PanelGroups.Visibility) 'Visible'
+    Equal ('' + $ui.PanelUsers.Visibility) 'Collapsed'
+    $ui.NavPwGen.IsChecked = $true
+    Equal ('' + $ui.PanelPwGen.Visibility) 'Visible'
+    True ($ui.TxtGenOut.Text.Length -eq 16) 'the password page starts with a generated password'
+    $ui.NavUsers.IsChecked = $true
+    Equal ('' + $ui.PanelUsers.Visibility) 'Visible'
+}
+
+Write-Host 'User lookup'
+AppTest 'a search lists matches and opens the only one' {
+    $ui.TxtSearch.Text = 'riv(era'
+    Click $ui.BtnSearch
+    True ($script:Fake.Searches[0].Filter -like '*(anr=riv\28era)*') "the search text is escaped: $($script:Fake.Searches[0].Filter)"
+    Equal $ui.TxtResultCount.Text 'Results (1)'
+    Equal $ui.TxtDisplayName.Text 'Jordan Rivera'
+    Equal ('' + $ui.DetailGrid.Visibility) 'Visible'
+    Equal $ui.ChipEnabledText.Text 'Enabled'
+    Equal $ui.ChipLockedText.Text 'LOCKED OUT'
+    True ($ui.ChipPwdText.Text -like 'Password expires *') $ui.ChipPwdText.Text
+    True ($ui.TxtMeta.Text -like '*Bad pwd count: 5*OU: OU=Staff,DC=example,DC=com') $ui.TxtMeta.Text
+    True $ui.BtnUnlock.IsEnabled 'Unlock is offered for a locked account'
+    Equal (@($ui.LbGroups.ItemsSource) -join ', ') 'Facilities Management, VPN Users'
+    Equal $ui.TxtStatus.Text 'Loaded jrivera.'
+}
+AppTest 'a search with no match says so' {
+    $ui.TxtSearch.Text = 'nobody'
+    Click $ui.BtnSearch
+    Equal $ui.TxtResultCount.Text 'Results (0)'
+    Equal $ui.TxtStatus.Text '0 result(s).'
+    Equal ('' + $ui.DetailGrid.Visibility) 'Hidden'
+}
+AppTest 'Unlock clears the lockout' {
+    Load-User 'jrivera'
+    Click $ui.BtnUnlock
+    $entry = $script:Fake.Entries[$userDn]
+    Equal $entry.Properties['lockoutTime'].Value 0
+    Equal $entry.Commits 1
+    Equal (StatusColour) $Green
+}
+AppTest 'Disable asks first; Enable does not' {
+    Load-User 'jrivera'
+    $entry = $script:Fake.Entries[$userDn]
+    Equal $ui.BtnToggleEnabled.Content 'Disable'
+    $script:Fake.Answer = $false
+    Click $ui.BtnToggleEnabled
+    Equal $entry.Commits 0 'answering No changes nothing'
+    True ($script:Fake.Confirms[0] -like "Disable account 'jrivera'*") $script:Fake.Confirms[0]
+    $script:Fake.Answer = $true
+    Click $ui.BtnToggleEnabled
+    Equal $entry.Properties['userAccountControl'].Value 514 'the disabled bit is set'
+    # the directory now reports it disabled
+    $script:Fake.Jordan.userAccountControl = 514
+    Load-User 'jrivera'
+    Equal $ui.ChipEnabledText.Text 'Disabled'
+    Equal $ui.BtnToggleEnabled.Content 'Enable'
+    $before = $script:Fake.Confirms.Count
+    Click $ui.BtnToggleEnabled
+    Equal $entry.Properties['userAccountControl'].Value 512 'and cleared again'
+    Equal $script:Fake.Confirms.Count $before 'enabling is not confirmed'
+}
+AppTest 'must-change-at-next-logon is set with pwdLastSet 0 and cleared with -1' {
+    Load-User 'jrivera'
+    $entry = $script:Fake.Entries[$userDn]
+    Equal $ui.BtnToggleMustChange.Content 'Require Change at Logon'
+    Click $ui.BtnToggleMustChange
+    Equal $entry.Properties['pwdLastSet'].Value 0
+    $script:Fake.Jordan.pwdLastSet = [long]0
+    Load-User 'jrivera'
+    Equal $ui.ChipPwdText.Text 'Must change password at next logon'
+    Equal $ui.BtnToggleMustChange.Content 'Clear Must-Change Flag'
+    Click $ui.BtnToggleMustChange
+    Equal $entry.Properties['pwdLastSet'].Value -1
+}
+AppTest 'a password reset refuses short passwords, then sets it' {
+    Load-User 'jrivera'
+    $entry = $script:Fake.Entries[$userDn]
+    Click $ui.BtnResetPwd
+    Equal ('' + $ui.ResetArea.Visibility) 'Visible'
+    True ($ui.TxtNewPwd.Text.Length -eq 16) 'a password is suggested'
+    $ui.TxtNewPwd.Text = 'short'
+    Click $ui.BtnSetPwd
+    Equal $entry.Calls.Count 0 'nothing is sent for a short password'
+    Equal (StatusColour) $Red
+    $ui.TxtNewPwd.Text = 'Correct-Horse-9'
+    Tick $ui.ChkMustChange $true
+    Click $ui.BtnSetPwd
+    Equal ($entry.Calls -join ' | ') 'SetPassword:Correct-Horse-9'
+    Equal $entry.Properties['pwdLastSet'].Value 0 'and the user must change it at next logon'
+    Click $ui.BtnCopyPwd
+    Equal $script:Fake.Clipboard $ui.TxtNewPwd.Text
+}
+AppTest 'a write the directory refuses is reported, not swallowed' {
+    Load-User 'jrivera'
+    $script:Fake.Entries[$userDn].FailCommit = $true
+    Click $ui.BtnUnlock
+    Equal (StatusColour) $Red
+    True ($ui.TxtStatus.Text -like '*unwilling to process*') $ui.TxtStatus.Text
+}
+
+Write-Host 'Attribute editor'
+AppTest 'the Attributes tab lists what is set, and everything when asked' {
+    Load-User 'jrivera'
+    $shown = Rows $ui.DgAttrs | ForEach-Object { $_.Name }
+    True ($shown -contains 'title' -and $shown -contains 'sAMAccountName') 'set attributes are listed, spelled as the schema spells them'
+    True ($shown -notcontains 'description') 'unset ones are hidden to begin with'
+    Tick $ui.ChkAttrAll $true
+    Equal (Rows $ui.DgAttrs | Where-Object { $_.Name -eq 'description' }).Value '<not set>'
+    Equal (Attr 'badPwdCount').Access 'read-only' 'attributes this account may not write are marked'
+    Equal (Attr 'title').Access ''
+    Equal (Attr 'objectGUID').Value '8a1f4f0e-5d3c-4c3a-9b0a-0123456789ab'
+    $ui.TxtAttrFilter.Text = 'facil'
+    Equal ((Rows $ui.DgAttrs | ForEach-Object { $_.Name }) -join ', ') 'department, memberOf, title' 'the filter looks in names and values'
+    Tick $ui.ChkAttrAll $false
+    $ui.TxtAttrFilter.Text = 'desc'
+    Equal (Rows $ui.DgAttrs).Count 0 'the filter respects the unset box'
+}
+AppTest 'editing a text attribute asks, writes it and reloads the account' {
+    Load-User 'jrivera'
+    Show-AttrEditor (Attr 'title')
+    Equal ('' + $ui.AttrEditor.Visibility) 'Visible'
+    Equal $ui.TxtAttrEditName.Text 'title   on jrivera'
+    Equal $ui.TxtAttrEditInfo.Text 'Text.  One value.'
+    Equal $ui.TxtAttrEditValue.Text 'Facilities Coordinator'
+    True ((LastSearch).Scope -eq 'Base' -and (LastSearch).Base -eq $userDn) 'the stored value is read from the account itself'
+
+    $ui.TxtAttrEditValue.Text = '  Senior Facilities Coordinator  '
+    $script:Fake.Answer = $false
+    Click $ui.BtnAttrSave
+    Equal $script:Fake.Entries[$userDn].Commits 0 'answering No writes nothing'
+    Equal ('' + $ui.AttrEditor.Visibility) 'Visible' 'and the editor stays open'
+    True ($script:Fake.Confirms[0] -like "Change title on jrivera?*From:  Facilities Coordinator*To:      Senior Facilities Coordinator") $script:Fake.Confirms[0]
+
+    $script:Fake.Answer = $true
+    $script:Fake.Jordan.title = 'Senior Facilities Coordinator'      # what the directory will report afterwards
+    Click $ui.BtnAttrSave
+    Equal $script:Fake.Entries[$userDn].Properties['title'].Value 'Senior Facilities Coordinator'
+    Equal $script:Fake.Entries[$userDn].Commits 1
+    Equal ('' + $ui.AttrEditor.Visibility) 'Collapsed'
+    Equal (Attr 'title').Value 'Senior Facilities Coordinator' 'the table shows the new value'
+    Equal $ui.TxtStatus.Text 'Changed title on jrivera.'
+}
+AppTest 'saving without a change writes nothing' {
+    Load-User 'jrivera'
+    Show-AttrEditor (Attr 'title')
+    Click $ui.BtnAttrSave
+    Equal $script:Fake.Entries[$userDn].Commits 0
+    Equal $script:Fake.Confirms.Count 0 'and does not ask'
+    Equal $ui.TxtStatus.Text 'Nothing was changed.'
+}
+AppTest 'read-only, binary and date-time attributes are refused with a reason' {
+    Load-User 'jrivera'
+    Show-AttrEditor (Attr 'badPwdCount')
+    True ($ui.TxtStatus.Text -like 'badPwdCount is read-only*') $ui.TxtStatus.Text
+    Equal ('' + $ui.AttrEditor.Visibility) 'Collapsed'
+    Show-AttrEditor (Attr 'thumbnailPhoto')
+    True ($ui.TxtStatus.Text -like '*binary data*') $ui.TxtStatus.Text
+    Show-AttrEditor (Attr 'whenCreated')
+    True ($ui.TxtStatus.Text -like '*date-and-time*') $ui.TxtStatus.Text
+    Equal ('' + $ui.AttrEditor.Visibility) 'Collapsed'
+    Equal $script:Fake.Entries[$userDn].Commits 0
+}
+AppTest 'values are checked: one line for single values, TRUE/FALSE, whole numbers' {
+    Load-User 'jrivera'
+    Show-AttrEditor (Attr 'title')
+    $ui.TxtAttrEditValue.Text = "One`r`nTwo"
+    Click $ui.BtnAttrSave
+    True ($ui.TxtStatus.Text -like '*holds one value*') $ui.TxtStatus.Text
+    Click $ui.BtnAttrCancel
+    Equal ('' + $ui.AttrEditor.Visibility) 'Collapsed'
+
+    Show-AttrEditor (Attr 'msNPAllowDialin')
+    Equal $ui.TxtAttrEditInfo.Text 'TRUE or FALSE.  One value.'
+    $ui.TxtAttrEditValue.Text = 'perhaps'
+    Click $ui.BtnAttrSave
+    True ($ui.TxtStatus.Text -like '*TRUE or FALSE*') $ui.TxtStatus.Text
+    $ui.TxtAttrEditValue.Text = 'true'
+    Click $ui.BtnAttrSave
+    True ($script:Fake.Entries[$userDn].Properties['msNPAllowDialin'].Value -eq $true) 'stored as a real boolean'
+
+    Show-AttrEditor (Attr 'userAccountControl')
+    Equal $ui.TxtAttrEditValue.Text '512'
+    $ui.TxtAttrEditValue.Text = '66048'
+    Click $ui.BtnAttrSave
+    Equal $script:Fake.Entries[$userDn].Properties['userAccountControl'].Value 66048
+    Equal $script:Fake.Entries[$userDn].Commits 2
+}
+AppTest 'several values go in one per line, and Clear Value removes them' {
+    Load-User 'jrivera'
+    Show-AttrEditor (Attr 'otherTelephone')
+    Equal $ui.TxtAttrEditInfo.Text 'Text.  Can hold several values: one per line.'
+    Equal $ui.TxtAttrEditValue.Text ''
+    $ui.TxtAttrEditValue.Text = "555-0101`r`n`r`n 555-0102 "
+    Click $ui.BtnAttrSave
+    Equal (@($script:Fake.Entries[$userDn].Properties['otherTelephone']) -join ' | ') '555-0101 | 555-0102'
+
+    $script:Fake.Jordan.otherTelephone = @('555-0101', '555-0102')
+    Load-User 'jrivera'
+    Show-AttrEditor (Attr 'otherTelephone')
+    Equal $ui.TxtAttrEditValue.Text "555-0101`r`n555-0102"
+    Click $ui.BtnAttrClear
+    Equal $script:Fake.Entries[$userDn].Properties['otherTelephone'].Count 0 'cleared'
+    True ($script:Fake.Confirms[$script:Fake.Confirms.Count - 1] -like '*To:      <not set>') 'the confirmation says it will be unset'
+}
+AppTest 'a date typed into a date attribute is stored as a 64-bit time' {
+    Load-User 'jrivera'
+    Show-AttrEditor (Attr 'accountExpires')
+    True ($ui.TxtAttrEditInfo.Text -like '*or a date such as*') $ui.TxtAttrEditInfo.Text
+    $ui.TxtAttrEditValue.Text = '12/31/2027'
+    Click $ui.BtnAttrSave
+    $stored = $script:Fake.Entries[$userDn].Properties['accountExpires'].Value
+    True ($null -ne $stored) "a value was stored (status: $($ui.TxtStatus.Text))"
+    $high = [long]$stored.HighPart; $low = [long]$stored.LowPart
+    if ($low -lt 0) { $low += 4294967296 }
+    Equal (($high -shl 32) + $low) ([datetime]'12/31/2027').ToFileTime() 'the two halves make up the date'
+}
+AppTest 'changing the logon name reloads the account under its new name' {
+    Load-User 'jrivera'
+    Show-AttrEditor (Attr 'sAMAccountName')
+    $ui.TxtAttrEditValue.Text = 'jordan.rivera'
+    $script:Fake.Jordan.sAMAccountName = 'jordan.rivera'
+    Rule 'sAMAccountName=jordan.rivera\)\)$' { New-Result $script:Fake.Jordan }
+    Click $ui.BtnAttrSave
+    Equal $script:CurrentSam 'jordan.rivera'
+    Equal $ui.TxtStatus.Text 'Changed sAMAccountName on jordan.rivera.'
+}
+
+Write-Host 'Domain controller'
+AppTest 'the title line names the DC and follows it when Windows switches' {
+    Equal $ui.TxtDc.Text 'dc02.example.com'
+    Equal $ui.TxtDcNote.Text '(site HQ, automatic)'
+    $script:Fake.AutoDc = 'dc03.example.com'
+    Load-User 'jrivera'                              # any finished action re-checks
+    Equal $ui.TxtDc.Text 'dc03.example.com'
+    True ($ui.TxtDcNote.Text -match '^\(site Branch, automatic, switched from dc02 at \d\d:\d\d\)$') $ui.TxtDcNote.Text
+    $script:Fake.AutoDc = $null
+    Load-User 'jrivera'
+    Equal $ui.TxtDc.Text 'no domain controller is answering'
+    Equal (('' + $ui.TxtDc.Foreground).ToUpperInvariant()) $Red
+}
+AppTest 'change lists every DC with its site; picking one pins the session to it' {
+    Rule '8192' @((New-Result @{ dNSHostName = 'dc03.example.com' }), (New-Result @{ dNSHostName = 'dc01.example.com' }), (New-Result @{ dNSHostName = 'dc02.example.com' }))
+    Rule 'objectClass=server' @(
+        (New-Result @{ dNSHostName = 'dc01.example.com'; distinguishedName = 'CN=DC01,CN=Servers,CN=HQ,CN=Sites,CN=Configuration,DC=example,DC=com' }),
+        (New-Result @{ dNSHostName = 'dc03.example.com'; distinguishedName = 'CN=DC03,CN=Servers,CN=Branch,CN=Sites,CN=Configuration,DC=example,DC=com' })
+    ) 'CN=Sites'
+    Click $ui.BtnDcChange
+    Equal ('' + $ui.DcPicker.Visibility) 'Visible'
+    Equal ((@($ui.LbDcs.ItemsSource) | ForEach-Object { "$($_.Name) [$($_.Note)]" }) -join ' / ') 'Automatic [let Windows choose, and switch if needed] / dc01.example.com [site HQ] / dc02.example.com [] / dc03.example.com [site Branch]'
+    Equal $ui.LbDcs.SelectedIndex 0 'Automatic is selected while nothing is pinned'
+
+    $ui.TxtDcFilter.Text = 'branch'
+    Equal ((@($ui.LbDcs.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Automatic, dc03.example.com' 'the filter narrows the list but keeps Automatic'
+    $ui.LbDcs.SelectedIndex = 1
+    Click $ui.BtnDcUse
+    Equal ('' + $ui.DcPicker.Visibility) 'Collapsed'
+    Equal $script:LdapPrefix 'LDAP://dc03.example.com/'
+    Equal $ui.TxtDc.Text 'dc03.example.com'
+    Equal $ui.TxtDcNote.Text '(site Branch, chosen by you)'
+    Equal $ui.TxtStatus.Text 'Now using dc03.example.com for this session.'
+
+    # one that does not answer is refused and nothing changes
+    $script:Fake.Down = @('dc01.example.com')
+    Click $ui.BtnDcChange
+    Equal $ui.LbDcs.SelectedIndex 3 'the pinned DC is selected when the list reopens'
+    $ui.LbDcs.SelectedIndex = 1
+    Click $ui.BtnDcUse
+    Equal $script:LdapPrefix 'LDAP://dc03.example.com/'
+    True ($ui.TxtStatus.Text -like 'dc01.example.com is not answering*') $ui.TxtStatus.Text
+    Equal ('' + $ui.DcPicker.Visibility) 'Visible' 'the list stays open to pick another'
+
+    # back to automatic
+    $ui.LbDcs.SelectedIndex = 0
+    Click $ui.BtnDcUse
+    Equal $script:LdapPrefix 'LDAP://'
+    Equal $ui.TxtDc.Text 'dc02.example.com'
+    Equal $ui.TxtDcNote.Text '(site HQ, automatic)'
+}
+AppTest 'Cancel leaves the DC as it was' {
+    Click $ui.BtnDcChange
+    Click $ui.BtnDcCancel
+    Equal ('' + $ui.DcPicker.Visibility) 'Collapsed'
+    Equal $script:LdapPrefix 'LDAP://'
+}
+
+Write-Host 'Group lookup'
+function Add-Groups {
+    $script:Mgmt = @{ name = 'Facilities Management'; sAMAccountName = 'fac-mgmt'; description = 'Managers'; distinguishedName = 'CN=Facilities Management,OU=Groups,DC=example,DC=com' }
+    $script:West = @{ name = 'Sales-West Region folder permissions'; sAMAccountName = 'sales-west'; distinguishedName = 'CN=Sales-West Region folder permissions,OU=Groups,DC=example,DC=com' }
+    Rule 'objectCategory=group\).*management' (New-Result $script:Mgmt)
+    Rule 'objectCategory=group\).*west' (New-Result $script:West)
+    $person = { param($name, $sam) New-Result @{ displayName = $name; sAMAccountName = $sam; mail = "$sam@example.com"; objectClass = @('top', 'person', 'user'); distinguishedName = "CN=$name,OU=Staff,DC=example,DC=com" } }
+    Rule 'memberOf=CN=Facilities Management' @((& $person 'Jordan Rivera' 'jrivera'), (& $person 'Dana Whitfield' 'dwhitfield'))
+    Rule 'memberOf=CN=Sales-West' @((& $person 'Sam Okafor' 'sokafor'), (& $person 'Jordan Rivera' 'jrivera'),
+        (New-Result @{ name = 'West Contractors'; sAMAccountName = 'west-contractors'; objectClass = @('top', 'group'); distinguishedName = 'CN=West Contractors,OU=Groups,DC=example,DC=com' }))
+    Rule 'memberOf:1\.2\.840\.113556\.1\.4\.1941:=CN=Facilities' @((& $person 'Jordan Rivera' 'jrivera'), (& $person 'Dana Whitfield' 'dwhitfield'), (& $person 'Lena Brandt' 'lbrandt'))
+    Rule '\(anr=whit' @((New-Result @{ displayName = 'Dana Whitfield'; sAMAccountName = 'dwhitfield'; distinguishedName = 'CN=Dana Whitfield,OU=Staff,DC=example,DC=com' }),
+        (New-Result @{ displayName = 'Owen Whitaker'; sAMAccountName = 'owhitaker'; distinguishedName = 'CN=Owen Whitaker,OU=Staff,DC=example,DC=com' }))
+}
+AppTest 'group search matches words anywhere in the name and shows members' {
+    Add-Groups
+    $ui.TxtGroupSearch.Text = 'west folder'
+    Click $ui.BtnGroupSearch
+    True ((LastSearch).Filter -like '*(cn=*west folder*)*' -or $script:Fake.Searches[0].Filter -like '*(cn=*west folder*)*') 'the whole phrase is tried'
+    True ($script:Fake.Searches[0].Filter -like '*(&(cn=*west*)(cn=*folder*))*') "and each word separately: $($script:Fake.Searches[0].Filter)"
+    Equal $ui.TxtGroupCount.Text 'Results (1)  (Ctrl/Shift-click to multi-select)'
+    Equal $ui.TxtGroupName.Text 'Sales-West Region folder permissions'
+    Equal ((Rows $ui.DgMembers | ForEach-Object { "$($_.Name)/$($_.Type)" }) -join ', ') 'Jordan Rivera/user, Sam Okafor/user, West Contractors/group'
+    Equal $ui.TxtMemberCount.Text '3 member(s)'
+}
+AppTest 'nested members can be included' {
+    Add-Groups
+    $ui.TxtGroupSearch.Text = 'management'
+    Click $ui.BtnGroupSearch
+    Equal $ui.TxtMemberCount.Text '2 member(s)'
+    Tick $ui.ChkNested $true
+    Equal $ui.TxtMemberCount.Text '3 member(s) (incl. nested)'
+}
+AppTest 'groups from several searches combine into one de-duplicated CSV' {
+    Add-Groups
+    $file = Join-Path ([System.IO.Path]::GetTempPath()) ("adqa-test-" + [guid]::NewGuid().ToString('N') + '.csv')
+    try {
+        $ui.TxtGroupSearch.Text = 'management'; Click $ui.BtnGroupSearch
+        Click $ui.BtnAddToCombine
+        $ui.TxtGroupSearch.Text = 'west'; Click $ui.BtnGroupSearch
+        Click $ui.BtnAddToCombine
+        Click $ui.BtnAddToCombine                      # adding the same group twice does nothing
+        Equal $ui.TxtCombineCount.Text 'Combine list (2)'
+        Equal $ui.BtnExportCombined.Content 'Export Combined CSV (2 groups)'
+        $script:Fake.SavePath = $file
+        Click $ui.BtnExportCombined
+        Equal $script:Fake.SaveName 'combined-group-members.csv'
+        $rows = @(Import-Csv $file)
+        Equal (($rows | ForEach-Object { $_.Account }) -join ', ') 'dwhitfield, jrivera, sokafor, west-contractors' 'each member once, sorted by name'
+        Equal (($rows[0].PSObject.Properties | ForEach-Object { $_.Name }) -join ', ') 'Name, Account, Email'
+        Click $ui.BtnClearCombine
+        Equal $ui.TxtCombineCount.Text 'Combine list (0)'
+        True (-not $ui.BtnExportCombined.IsEnabled) 'nothing to export once cleared'
+    } finally { Remove-Item -LiteralPath $file -ErrorAction SilentlyContinue }
+}
+AppTest 'people gather in a pending list across searches and are added together' {
+    Add-Groups
+    Rule '\(anr=riv' (New-Result @{ displayName = 'Jordan Rivera'; sAMAccountName = 'jrivera'; distinguishedName = $userDn })
+    $ui.TxtGroupSearch.Text = 'west'; Click $ui.BtnGroupSearch
+    $groupDn = $script:West.distinguishedName
+
+    $ui.TxtAddSearch.Text = 'whit'; Click $ui.BtnAddSearch
+    Equal (@($ui.LbAddResults.ItemsSource)).Count 2
+    $ui.LbAddResults.SelectAll()
+    Click $ui.BtnAddToPending
+    $ui.TxtAddSearch.Text = 'riv'; Click $ui.BtnAddSearch
+    $ui.LbAddResults.SelectedIndex = 0
+    Click $ui.BtnAddToPending
+    Click $ui.BtnAddToPending                          # the same person twice counts once
+    Equal $ui.TxtPendingCount.Text 'Pending to add (3)'
+    Equal $ui.BtnAddMembers.Content 'Add Pending to Group (3)'
+
+    $script:Fake.Answer = $false
+    Click $ui.BtnAddMembers
+    True (-not $script:Fake.Entries.ContainsKey($groupDn)) 'answering No adds nobody'
+    $script:Fake.Answer = $true
+    Click $ui.BtnAddMembers
+    Equal (@($script:Fake.Entries[$groupDn].Properties['member']) -join ' | ') "CN=Dana Whitfield,OU=Staff,DC=example,DC=com | CN=Owen Whitaker,OU=Staff,DC=example,DC=com | $userDn"
+    Equal $script:Fake.Entries[$groupDn].Commits 3
+    Equal $ui.TxtPendingCount.Text 'Pending to add (0)'
+    True (-not $ui.BtnAddMembers.IsEnabled) 'the button is off again'
+}
+
+Write-Host ''
+$summary = "$($script:Passed) passed"
+if ($script:Skipped) { $summary += ", $($script:Skipped) skipped (they need Windows)" }
+if ($script:Failed.Count) {
+    Write-Host "$summary, $($script:Failed.Count) failed" -ForegroundColor Red
+    exit 1
+}
+Write-Host $summary -ForegroundColor Green

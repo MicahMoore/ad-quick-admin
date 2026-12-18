@@ -1,0 +1,111 @@
+name: Release
+
+# Publishes ad-quick-admin-<version>.zip as a GitHub release. The version is the
+# $script:AppVersion line in AD-QuickAdmin.ps1, and the notes are that version's
+# section of CHANGELOG.md. Three ways to start it:
+#
+#   * On GitHub: Actions > Release > Run workflow (on main). Creates the tag too.
+#   * On GitHub: Releases > Draft a new release, with a new tag such as v1.2.0.
+#     This workflow then attaches the zip and fills in the notes.
+#   * From a clone:  git tag v1.2.0 && git push origin v1.2.0
+#
+# A version can be released once. If the version has not been raised since the
+# last release, the run fails at the first step and nothing is changed.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check the version is new
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the version
+        id: read
+        shell: pwsh
+        run: |
+          $source = Get-Content ./AD-QuickAdmin.ps1 -Raw
+          if ($source -notmatch "(?m)^\`$script:AppVersion = '(\d+\.\d+\.\d+)'") {
+            throw "AD-QuickAdmin.ps1 has no `$script:AppVersion = 'x.y.z' line."
+          }
+          $version = $Matches[1]
+          $tag = "v$version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne $tag) {
+            throw "The tag is $env:GITHUB_REF_NAME but AD-QuickAdmin.ps1 says version $version. They must match (tag $tag)."
+          }
+          if ($env:GITHUB_REF_TYPE -ne 'tag' -and $env:GITHUB_REF_NAME -ne 'main') {
+            throw "Run this from main (it was started on $env:GITHUB_REF_NAME)."
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Version $version, tag $tag"
+
+      - name: Refuse a version that is already released
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.read.outputs.version }}
+          TAG: ${{ steps.read.outputs.tag }}
+        run: |
+          how="Raise \$script:AppVersion in AD-QuickAdmin.ps1, add a section for it to CHANGELOG.md, push, and run this again."
+          # Already published: the release exists and has its zip.
+          if gh release view "$TAG" --json assets --jq '.assets[].name' 2> /dev/null | grep -qxF "ad-quick-admin-$VERSION.zip"; then
+            echo "::error::Version $VERSION is already released. $how"
+            exit 1
+          fi
+          # Started with the Run workflow button: the tag must not exist yet, or the
+          # release would be built from main while the tag points somewhere else.
+          if [ "$GITHUB_REF_TYPE" != "tag" ] && git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null; then
+            echo "::error::The tag $TAG already exists, so version $VERSION has been used. $how"
+            exit 1
+          fi
+          echo "Version $VERSION has not been released yet."
+
+  test:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: Publish release
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the zip and release notes
+        shell: pwsh
+        run: ./build/Build-Release.ps1
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          zip="dist/ad-quick-admin-$VERSION.zip"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # The release was drafted on the website and has no zip yet: attach it,
+            # and fill in the notes if none were written. Without --clobber this
+            # fails rather than replace a file that is already there.
+            gh release upload "$TAG" "$zip"
+            body=$(gh release view "$TAG" --json body --jq .body)
+            if [ -z "$body" ]; then
+              gh release edit "$TAG" --title "AD Quick Admin $VERSION" --notes-file dist/release-notes.md
+            fi
+          else
+            # Creates the tag as well when it doesn't exist yet.
+            gh release create "$TAG" "$zip" --target "$GITHUB_SHA" \
+              --title "AD Quick Admin $VERSION" --notes-file dist/release-notes.md
+          fi
+          gh release view "$TAG" --json url,tagName,assets --jq '"Published \(.tagName): \(.url) (\(.assets | length) file)"'

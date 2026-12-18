@@ -1,0 +1,3 @@
+# Keep line endings as committed on every platform.
+* text=auto eol=lf
+*.png binary

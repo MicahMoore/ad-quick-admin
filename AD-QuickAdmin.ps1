@@ -23,8 +23,16 @@
 
 param(
     [string]$Server,            # pin to a specific DC (optional)
-    [switch]$PromptCredential   # prompt for alternate AD credentials at launch
+    [switch]$PromptCredential,  # prompt for alternate AD credentials at launch
+
+    # For the automated tests (tests/Run-Tests.ps1): a script block run once the
+    # helpers below exist, so it can swap in stand-ins for the directory and the
+    # dialogs; and a switch to build the window without showing it.
+    [scriptblock]$TestSetup,
+    [switch]$NoShow
 )
+
+$script:AppVersion = '1.0.0'    # the release workflow reads this line
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 Add-Type -AssemblyName System.DirectoryServices
@@ -53,13 +61,44 @@ function New-DirEntry {
 }
 
 function New-Searcher {
-    param([string]$Filter, [string[]]$Props)
-    $s = [System.DirectoryServices.DirectorySearcher]::new((New-DirEntry $script:DefaultNC))
+    # Every directory search goes through here. -Base is where to search (the
+    # domain by default); -Scope Base reads just that one object.
+    param([string]$Filter, [string[]]$Props, [string]$Base = $script:DefaultNC, [string]$Scope = 'Subtree')
+    $s = [System.DirectoryServices.DirectorySearcher]::new((New-DirEntry $Base))
     $s.Filter = $Filter
+    $s.SearchScope = $Scope
     $s.SizeLimit = 100
     if ($Props) { [void]$s.PropertiesToLoad.AddRange($Props) }
     $s
 }
+
+# ------------------------------------------------ dialogs and the clipboard --
+# Kept in one place each, so the tests can answer for a person.
+function Confirm-Action {
+    param([string]$Text, [string]$Title = 'Confirm', [string]$Icon = 'Question')
+    ([System.Windows.MessageBox]::Show($Text, $Title, 'YesNo', $Icon) -eq 'Yes')
+}
+
+function Get-SavePath {
+    # Asks where to save a CSV file. Returns the path, or nothing if cancelled.
+    param([string]$DefaultName)
+    $dlg = [Microsoft.Win32.SaveFileDialog]::new()
+    $dlg.Filter   = 'CSV files (*.csv)|*.csv'
+    $dlg.FileName = $DefaultName
+    if ($dlg.ShowDialog() -eq $true) { return $dlg.FileName }
+}
+
+function Set-ClipboardText { param([string]$Text) [System.Windows.Clipboard]::SetText($Text) }
+
+function Show-StartupError {
+    # Something stopped the app from starting. Under test there is nobody to
+    # press OK, so the message becomes an error instead of a dialog.
+    param([string]$Text)
+    if ($NoShow) { throw $Text }
+    [System.Windows.MessageBox]::Show($Text, 'AD Quick Admin', 'OK', 'Error') | Out-Null
+}
+
+if ($TestSetup) { . $TestSetup }
 
 # fail fast if no DC is reachable over LDAP
 try {
@@ -77,10 +116,8 @@ try {
     $script:DcSwitch = ''                 # "switched from <dc> at <time>", once that has happened
 }
 catch {
-    [System.Windows.MessageBox]::Show(
-        "Cannot reach a domain controller over LDAP (389).`n`n$($_.Exception.Message)`n`n" +
-        "Try relaunching with:  -Server dc01.example.com  and/or  -PromptCredential",
-        'AD Quick Admin', 'OK', 'Error') | Out-Null
+    Show-StartupError ("Cannot reach a domain controller over LDAP (389).`n`n$($_.Exception.Message)`n`n" +
+        "Try relaunching with:  -Server dc01.example.com  and/or  -PromptCredential")
     return
 }
 
@@ -923,7 +960,7 @@ catch {
     # Say exactly what the layout loader objected to, so it can be reported and fixed.
     $why = $_.Exception.Message
     if ($_.Exception.InnerException) { $why += "`n`n" + $_.Exception.InnerException.Message }
-    [System.Windows.MessageBox]::Show("The window layout failed to load.`n`n$why", 'AD Quick Admin', 'OK', 'Error') | Out-Null
+    Show-StartupError "The window layout failed to load.`n`n$why"
     return
 }
 
@@ -1013,10 +1050,9 @@ function Get-DcList {
     $sites = @{}
     try {
         if ($script:ConfigNC) {
-            $cs = [System.DirectoryServices.DirectorySearcher]::new((New-DirEntry "CN=Sites,$($script:ConfigNC)"))
-            $cs.Filter = '(objectClass=server)'
+            $cs = New-Searcher -Filter '(objectClass=server)' -Props @('dnshostname', 'distinguishedname') -Base "CN=Sites,$($script:ConfigNC)"
+            $cs.SizeLimit = 0
             $cs.PageSize = 200
-            [void]$cs.PropertiesToLoad.AddRange(@('dnshostname', 'distinguishedname'))
             foreach ($r in $cs.FindAll()) {
                 $host_ = [string](Get-Prop $r 'dnshostname')
                 if ($host_ -and ([string](Get-Prop $r 'distinguishedname')) -match 'CN=Servers,CN=([^,]+),CN=Sites') {
@@ -1309,8 +1345,7 @@ $ui.BtnToggleEnabled.Add_Click({
         $entry = Get-UserEntry $script:CurrentDn
         $uac = [int]$entry.Properties['userAccountControl'].Value
         if ($script:CurrentEnabled) {
-            $ans = [System.Windows.MessageBox]::Show("Disable account '$script:CurrentSam'?", 'Confirm', 'YesNo', 'Warning')
-            if ($ans -ne 'Yes') { return }
+            if (-not (Confirm-Action -Text ("Disable account '$script:CurrentSam'?") -Title 'Confirm' -Icon 'Warning')) { return }
             $entry.Properties['userAccountControl'].Value = $uac -bor 2
             $entry.CommitChanges()
             Set-Status "$script:CurrentSam disabled." 'ok'
@@ -1336,19 +1371,13 @@ $ui.BtnToggleMustChange.Add_Click({
         $entry = Get-UserEntry $script:CurrentDn
         if ($script:CurrentMustChange) {
             # clearing the flag stamps the password as set TODAY, restarting the expiry clock
-            $ans = [System.Windows.MessageBox]::Show(
-                "Clear the must-change flag for '$script:CurrentSam'?`n`nThis marks the password as set today, restarting the expiration clock without changing the password.",
-                'Confirm', 'YesNo', 'Question')
-            if ($ans -ne 'Yes') { return }
+            if (-not (Confirm-Action -Text ("Clear the must-change flag for '$script:CurrentSam'?`n`nThis marks the password as set today, restarting the expiration clock without changing the password.") -Title 'Confirm' -Icon 'Question')) { return }
             $entry.Properties['pwdLastSet'].Value = -1
             $entry.CommitChanges()
             Set-Status "Must-change flag cleared for $script:CurrentSam - password expiry clock restarted from today." 'ok'
         }
         else {
-            $ans = [System.Windows.MessageBox]::Show(
-                "Require '$script:CurrentSam' to change password at next logon?",
-                'Confirm', 'YesNo', 'Question')
-            if ($ans -ne 'Yes') { return }
+            if (-not (Confirm-Action -Text ("Require '$script:CurrentSam' to change password at next logon?") -Title 'Confirm' -Icon 'Question')) { return }
             $entry.Properties['pwdLastSet'].Value = 0
             $entry.CommitChanges()
             Set-Status "$script:CurrentSam must now change password at next logon." 'ok'
@@ -1370,15 +1399,14 @@ $ui.BtnResetPwd.Add_Click({
 $ui.BtnGenPwd.Add_Click({ $ui.TxtNewPwd.Text = New-RandomPassword -Length 16 })
 
 $ui.BtnCopyPwd.Add_Click({
-    if ($ui.TxtNewPwd.Text) { [System.Windows.Clipboard]::SetText($ui.TxtNewPwd.Text); Set-Status 'Password copied to clipboard.' 'ok' }
+    if ($ui.TxtNewPwd.Text) { Set-ClipboardText $ui.TxtNewPwd.Text; Set-Status 'Password copied to clipboard.' 'ok' }
 })
 
 $ui.BtnSetPwd.Add_Click({
     if (-not $script:CurrentDn) { return }
     $pwd = $ui.TxtNewPwd.Text
     if ($pwd.Length -lt 8) { Set-Status 'Password must be at least 8 characters.' 'error'; return }
-    $ans = [System.Windows.MessageBox]::Show("Reset password for '$script:CurrentSam'?", 'Confirm password reset', 'YesNo', 'Warning')
-    if ($ans -ne 'Yes') { return }
+    if (-not (Confirm-Action -Text ("Reset password for '$script:CurrentSam'?") -Title 'Confirm password reset' -Icon 'Warning')) { return }
     try {
         $entry = Get-UserEntry $script:CurrentDn
         $entry.Invoke('SetPassword', @($pwd))   # Kerberos kpasswd (464) or SMB (445)
@@ -1421,9 +1449,7 @@ function Get-SelectedAttr {
 function Get-AttrSchema {
     # What kind of value an attribute holds, read from the directory's schema.
     param([string]$Name)
-    $s = [System.DirectoryServices.DirectorySearcher]::new((New-DirEntry $script:SchemaNC))
-    $s.Filter = "(lDAPDisplayName=$(ConvertTo-LdapSafe $Name))"
-    [void]$s.PropertiesToLoad.AddRange(@('attributesyntax', 'issinglevalued'))
+    $s = New-Searcher -Filter "(lDAPDisplayName=$(ConvertTo-LdapSafe $Name))" -Props @('attributesyntax', 'issinglevalued') -Base $script:SchemaNC
     $r = $s.FindOne()
     if (-not $r) { throw "The schema has no attribute called $Name." }
     $kind = switch ([string](Get-Prop $r 'attributesyntax')) {
@@ -1462,10 +1488,7 @@ function Show-AttrEditor {
         if ($schema.Kind -eq 'other')  { Set-Status "$name holds a kind of value this editor cannot change." 'error'; return }
 
         # the values as they are stored, not as the table formats them
-        $s = [System.DirectoryServices.DirectorySearcher]::new((New-DirEntry $script:CurrentDn))
-        $s.SearchScope = 'Base'
-        $s.Filter = '(objectClass=*)'
-        [void]$s.PropertiesToLoad.Add($name)
+        $s = New-Searcher -Filter '(objectClass=*)' -Props @($name) -Base $script:CurrentDn -Scope Base
         $r = $s.FindOne()
         $old = @()
         if ($r -and $r.Properties.Contains($key)) {
@@ -1547,10 +1570,7 @@ function Save-AttrEdit {
             Set-Status 'Nothing was changed.'
             return
         }
-        $ans = [System.Windows.MessageBox]::Show(
-            "Change $($e.Name) on $($script:CurrentSam)?`n`nFrom:  $oldText`n`nTo:      $newText",
-            'Confirm', 'YesNo', 'Warning')
-        if ($ans -ne 'Yes') { return }
+        if (-not (Confirm-Action -Text ("Change $($e.Name) on $($script:CurrentSam)?`n`nFrom:  $oldText`n`nTo:      $newText") -Title 'Confirm' -Icon 'Warning')) { return }
 
         Set-Status "Writing $($e.Name)..."
         $entry = Get-UserEntry $script:CurrentDn
@@ -1661,12 +1681,10 @@ function Load-Group {
 function Export-MembersCsv {
     param($Rows, [string]$DefaultName)
     if (-not $Rows -or @($Rows).Count -eq 0) { Set-Status 'Nothing to export.' 'error'; return }
-    $dlg = [Microsoft.Win32.SaveFileDialog]::new()
-    $dlg.Filter   = 'CSV files (*.csv)|*.csv'
-    $dlg.FileName = $DefaultName
-    if ($dlg.ShowDialog() -eq $true) {
-        $Rows | Select-Object Name, Account, Email | Export-Csv -Path $dlg.FileName -NoTypeInformation -Encoding UTF8
-        Set-Status "Exported $(@($Rows).Count) row(s) to $($dlg.FileName)." 'ok'
+    $path = Get-SavePath $DefaultName
+    if ($path) {
+        $Rows | Select-Object Name, Account, Email | Export-Csv -Path $path -NoTypeInformation -Encoding UTF8
+        Set-Status "Exported $(@($Rows).Count) row(s) to $path." 'ok'
     }
 }
 
@@ -1791,9 +1809,7 @@ $ui.BtnAddMembers.Add_Click({
     if (-not $script:CurrentGroup) { Set-Status 'Select a group first.' 'error'; return }
     $people = @($script:PendingAdds)
     if ($people.Count -eq 0) { return }
-    $ans = [System.Windows.MessageBox]::Show(
-        "Add $($people.Count) member(s) to '$($script:CurrentGroup.Name)'?", 'Confirm', 'YesNo', 'Question')
-    if ($ans -ne 'Yes') { return }
+    if (-not (Confirm-Action -Text ("Add $($people.Count) member(s) to '$($script:CurrentGroup.Name)'?") -Title 'Confirm' -Icon 'Question')) { return }
     $added = 0; $skipped = 0
     foreach ($p in $people) {
         try {
@@ -1821,7 +1837,7 @@ function Update-GenPassword {
 $ui.SldLen.Add_ValueChanged({ $ui.TxtLenLabel.Text = [string][int]$ui.SldLen.Value })
 $ui.BtnGenerate.Add_Click({ Update-GenPassword })
 $ui.BtnCopyGen.Add_Click({
-    if ($ui.TxtGenOut.Text) { [System.Windows.Clipboard]::SetText($ui.TxtGenOut.Text); Set-Status 'Password copied to clipboard.' 'ok' }
+    if ($ui.TxtGenOut.Text) { Set-ClipboardText $ui.TxtGenOut.Text; Set-Status 'Password copied to clipboard.' 'ok' }
 })
 
 # --------------------------------------------------------------- navigation --
@@ -1851,5 +1867,7 @@ $ui.LbDcs.Add_KeyDown({ param($s, $e)
 })
 $ui.TxtWhoAmI.Text = "Signed in as $env:USERDOMAIN\$env:USERNAME"     # kept short: the title line also names the DC
 
+$Window.Title = "AD Quick Admin $($script:AppVersion)"
+
 $ui.TxtSearch.Focus() | Out-Null
-$Window.ShowDialog() | Out-Null
+if (-not $NoShow) { $Window.ShowDialog() | Out-Null }

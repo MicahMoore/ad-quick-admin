@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:     # the release workflow runs these same checks first
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: windows-latest          # the app is a Windows window, so the tests need Windows
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'Windows PowerShell 5.1', shell: powershell }
+          - { name: 'PowerShell 7',           shell: pwsh }
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: PowerShell version
+        run: $PSVersionTable | Out-String
+
+      # Builds the real window with stand-ins for Active Directory and for the
+      # dialogs, then presses its buttons. Nothing touches a real directory.
+      - name: Tests
+        run: ./tests/Run-Tests.ps1
