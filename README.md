@@ -26,6 +26,23 @@ A standalone PowerShell window for everyday Active Directory admin work, with a 
 
 Download `ad-quick-admin-<version>.zip` from the [latest release](https://github.com/MicahMoore/ad-quick-admin/releases/latest) and unzip it, or clone the repository. The app is the single file `AD-QuickAdmin.ps1`.
 
+### Unblock it
+
+Windows marks files that came from the internet, and PowerShell may refuse to run a marked script ("... is not digitally signed" or "cannot be loaded"). If that happens, clear the mark:
+
+1. Right-click `AD-QuickAdmin.ps1` and choose **Properties**.
+2. On the **General** tab, tick **Unblock** at the bottom, then press **OK**. If there is no Unblock box, the file is not blocked.
+
+Or, in PowerShell:
+
+```powershell
+Unblock-File .\AD-QuickAdmin.ps1
+```
+
+If you downloaded the zip, you can unblock the zip the same way *before* extracting it, and the files inside come out unblocked.
+
+Starting the app with `-ExecutionPolicy Bypass`, as the commands below and the taskbar shortcut do, normally runs it either way. Unblocking matters when you run the script some other way, or when your organisation sets the execution policy by Group Policy: that overrides `Bypass`, and a blocked script then will not run until it is unblocked.
+
 ## Requirements
 
 - Windows with PowerShell 5.1 or later.
@@ -77,7 +94,7 @@ What the options do:
 
 **Start in** can be any folder that exists; the app does not use it.
 
-If nothing appears when you click the shortcut, the hidden console is hiding an error. Take `-WindowStyle Hidden` out of the target and put `-NoExit` in its place, start it again, and read the message. The usual causes are a wrong path to the script or missing quotes around it.
+If nothing appears when you click the shortcut, the hidden console is hiding an error. Take `-WindowStyle Hidden` out of the target and put `-NoExit` in its place, start it again, and read the message. The usual causes are a wrong path to the script, missing quotes around it, or a script that is still [blocked](#unblock-it).
 
 To use PowerShell 7 instead, replace the first part of the target with `"C:\Program Files\PowerShell\7\pwsh.exe"`.
 
