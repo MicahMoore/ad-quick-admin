@@ -414,18 +414,18 @@ AppTest 'a search lists matches and opens the only one' {
     Equal $ui.ChipLockedText.Text 'LOCKED OUT'
     True ($ui.ChipPwdText.Text -like 'Password expires *') $ui.ChipPwdText.Text
     True ($ui.TxtMeta.Text -like 'Last logon: *Password set: *Bad pwd count: 5') $ui.TxtMeta.Text
-    Equal $ui.TxtOu.Text 'OU: OU=Staff,DC=example,DC=com'
+    Equal $ui.TxtDn.Text 'DN: CN=Jordan Rivera,OU=Staff,DC=example,DC=com' 'the whole distinguished name, the account''s own name included'
     True $ui.BtnUnlock.IsEnabled 'Unlock is offered for a locked account'
     Equal ((@($ui.LbGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ', ') 'Facilities Management, VPN Users'
     Equal $ui.TxtStatus.Text '1 result(s).'
 }
-AppTest 'names and OUs that contain commas are shown whole' {
+AppTest 'the distinguished name is shown whole, even when names in it contain commas' {
     $script:Fake.Jordan.distinguishedName = 'CN=Rivera\, Jordan,OU=Staff\, Field Offices,OU=Users,DC=example,DC=com'
     $script:Fake.Jordan.memberOf = @('CN=Managers\, West,OU=Groups,DC=example,DC=com', 'CN=VPN Users,OU=Groups,DC=example,DC=com')
     Load-User 'jrivera'
-    Equal $ui.TxtOu.Text 'OU: OU=Staff\, Field Offices,OU=Users,DC=example,DC=com' 'the OU is not cut at the comma in the name'
+    Equal $ui.TxtDn.Text 'DN: CN=Rivera\, Jordan,OU=Staff\, Field Offices,OU=Users,DC=example,DC=com' 'nothing is cut: not the name, not the OUs'
     Equal ((@($ui.LbGroups.ItemsSource) | ForEach-Object { $_.Name }) -join ' / ') 'Managers, West / VPN Users'
-    Equal ('' + $ui.TxtOu.TextWrapping) 'Wrap' 'a long path wraps instead of being cut off'
+    Equal ('' + $ui.TxtDn.TextWrapping) 'Wrap' 'a long path wraps instead of being cut off'
 }
 AppTest 'a search with no match says so' {
     $ui.TxtSearch.Text = 'nobody'

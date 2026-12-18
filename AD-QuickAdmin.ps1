@@ -662,8 +662,8 @@ $xaml = @'
               </WrapPanel>
               <StackPanel Grid.Row="2" Margin="0,6,0,0">
                 <TextBlock x:Name="TxtMeta" Foreground="{StaticResource Dim}" FontSize="12" TextWrapping="Wrap"/>
-                <!-- on its own line, and wrapping, so a long path is never cut short -->
-                <TextBlock x:Name="TxtOu" Foreground="{StaticResource Dim}" FontSize="12" TextWrapping="Wrap"
+                <!-- the full distinguished name, on its own line and wrapping, so it is never cut short -->
+                <TextBlock x:Name="TxtDn" Foreground="{StaticResource Dim}" FontSize="12" TextWrapping="Wrap"
                            Margin="0,2,0,0"/>
               </StackPanel>
 
@@ -1392,7 +1392,7 @@ function Load-User {
         if (-not $lastLogon) { $lastLogon = 'never' }
         $bad = Get-Prop $r 'badpwdcount'; if ($null -eq $bad) { $bad = 0 }
         $ui.TxtMeta.Text = "Last logon: $lastLogon     Password set: $pwdSet     Bad pwd count: $bad"
-        $ui.TxtOu.Text = "OU: $(Get-DnParent $dn)"
+        $ui.TxtDn.Text = "DN: $dn"      # the whole distinguished name: the account's own name, then where it lives
 
         # attributes table: every attribute this object may have, the way the
         # Attribute Editor in AD Users and Computers lists them. Ones with no
