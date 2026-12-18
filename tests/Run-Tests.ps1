@@ -52,6 +52,20 @@ function Import-AppFunction([string[]]$Names) {
     }
 }
 
+function Get-WindowControlNames {
+    # The named controls of the window itself. Names inside templates belong to
+    # the template (a button's border, a divider's line), not to the window.
+    $names = @{}
+    foreach ($node in ([xml]$xamlText).SelectNodes('//*[@*[local-name()="Name"]]')) {
+        $inTemplate = $false
+        for ($p = $node; $p -and $p.NodeType -eq 'Element'; $p = $p.ParentNode) {
+            if ($p.LocalName -eq 'ControlTemplate' -or $p.LocalName -eq 'DataTemplate') { $inTemplate = $true }
+        }
+        if (-not $inTemplate) { $names[$node.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml')] = $true }
+    }
+    $names
+}
+
 Write-Host ''
 Write-Host 'The script itself'
 Test 'it parses without errors' {
@@ -61,16 +75,7 @@ Test 'it carries a version number the release workflow can read' {
     True ($source -match "(?m)^\`$script:AppVersion = '(\d+\.\d+\.\d+)'") 'a line like $script:AppVersion = ''1.2.3'''
 }
 Test 'the window layout is well-formed and has every control the code uses' {
-    $xml = [xml]$xamlText
-    $names = @{}
-    foreach ($node in $xml.SelectNodes('//*[@*[local-name()="Name"]]')) {
-        # names inside templates belong to the template, not the window
-        $inTemplate = $false
-        for ($p = $node; $p -and $p.NodeType -eq 'Element'; $p = $p.ParentNode) {
-            if ($p.LocalName -eq 'ControlTemplate' -or $p.LocalName -eq 'DataTemplate') { $inTemplate = $true }
-        }
-        if (-not $inTemplate) { $names[$node.GetAttribute('Name', 'http://schemas.microsoft.com/winfx/2006/xaml')] = $true }
-    }
+    $names = Get-WindowControlNames
     $used = [regex]::Matches($codeAfterLayout, '\$ui\.([A-Za-z]+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
     $missing = @($used | Where-Object { -not $names.ContainsKey($_) })
     Equal ($missing -join ', ') '' 'controls the code uses but the layout lacks'
@@ -360,10 +365,9 @@ function AppTest([string]$Name, [scriptblock]$Body) {
 
 Write-Host 'The window'
 AppTest 'the layout loads, every control exists, and it starts on User Lookup' {
-    foreach ($name in @($ui.Keys)) {
-        if ($name -in 'bd', 'box', 'PART_Track', 'PART_ContentHost') { continue }      # template parts
-        True ($null -ne $ui[$name]) "control $name exists in the built window"
-    }
+    $expected = Get-WindowControlNames
+    True ($expected.Count -gt 80) "the layout names its controls ($($expected.Count) found)"
+    foreach ($name in $expected.Keys) { True ($null -ne $ui[$name]) "control $name exists in the built window" }
     Equal $Window.Title "AD Quick Admin $($script:AppVersion)"
     Equal ('' + $ui.PanelUsers.Visibility) 'Visible'
     Equal ('' + $ui.PanelGroups.Visibility) 'Collapsed'
